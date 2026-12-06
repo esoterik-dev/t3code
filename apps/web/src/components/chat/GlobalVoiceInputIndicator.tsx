@@ -18,11 +18,9 @@ export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean
   const session = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
   const { state, target, recordingStartedAt } = useVoiceInputSessionSnapshot(session);
   const presented = useVoiceOwnerPresented(target?.ownerKey ?? null);
-  const { level } = useVoiceInputSessionActivity(
-    hidden || presented ? null : session,
-    target?.ownerKey ?? null,
-  );
-  if (hidden || !session || !target || state.phase === "idle" || presented) return null;
+  const show = !hidden && !presented && !target?.continuous && state.phase !== "idle";
+  const { level } = useVoiceInputSessionActivity(show ? session : null, target?.ownerKey ?? null);
+  if (!show || !session || !target) return null;
 
   return (
     <div className="pointer-events-none fixed inset-x-0 top-3 z-100 flex justify-center px-4">

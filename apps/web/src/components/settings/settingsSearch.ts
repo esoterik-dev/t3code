@@ -683,6 +683,24 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("speech voice keyboard hotkey hold toggle auto")],
   },
   {
+    id: "interactive-voice-output",
+    title: msg("Voice output"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice chat text to speech tts model system kokoro narration")],
+  },
+  {
+    id: "interactive-voice-delay",
+    title: msg("Silence before sending"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice chat dictation automatic send pause silence seconds timeout")],
+  },
+  {
+    id: "interactive-voice-acceleration",
+    title: msg("Kokoro acceleration"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice chat kokoro cpu gpu webgpu")],
+  },
+  {
     id: "speech-language",
     title: msg("Transcription language"),
     to: "/settings/voice",

@@ -1,4 +1,7 @@
 import * as NodeZlib from "node:zlib";
+import * as NodeModule from "node:module";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Vite resolves these dependency assets during configuration.
+import * as NodePath from "node:path";
 
 import { vite as gtCompiler } from "@generaltranslation/compiler";
 import react from "@vitejs/plugin-react";
@@ -23,6 +26,11 @@ import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
 
 const repoEnv = loadRepoEnv();
+const require = NodeModule.createRequire(import.meta.url);
+const requireFromKokoro = NodeModule.createRequire(require.resolve("kokoro-js"));
+const kokoroRuntimeDirectory = NodePath.dirname(
+  requireFromKokoro.resolve("@huggingface/transformers"),
+);
 Object.assign(process.env, repoEnv);
 
 // Signal single-origin dev explicitly; loadRepoEnv can restore deleted URL keys from .env.
@@ -475,6 +483,16 @@ export default defineConfig(({ command, mode }) => {
       "import.meta.env.APP_VERSION": JSON.stringify(configuredAppVersion),
     },
     resolve: {
+      alias: [
+        {
+          find: /^kokoro-ort-module(?=\?|$)/,
+          replacement: NodePath.join(kokoroRuntimeDirectory, "ort-wasm-simd-threaded.jsep.mjs"),
+        },
+        {
+          find: /^kokoro-ort-wasm(?=\?|$)/,
+          replacement: NodePath.join(kokoroRuntimeDirectory, "ort-wasm-simd-threaded.jsep.wasm"),
+        },
+      ],
       tsconfigPaths: true,
       dedupe: ["react", "react-dom"],
     },

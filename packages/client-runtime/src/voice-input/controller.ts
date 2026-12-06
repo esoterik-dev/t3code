@@ -471,9 +471,9 @@ export class VoiceInputController {
     }
   }
 
-  stop(): Promise<void> {
+  stop(options?: { readonly ignoreEmpty?: boolean }): Promise<void> {
     if (this.state.phase !== "recording") return Promise.resolve();
-    return this.finishRecording(false, null);
+    return this.finishRecording(false, null, options?.ignoreEmpty);
   }
 
   cancel(): void {
@@ -574,12 +574,14 @@ export class VoiceInputController {
   private async finishRecording(
     alreadyStopped: boolean,
     completedUri: string | null,
+    ignoreEmpty = false,
   ): Promise<void> {
     if (this.finishing || (this.state.phase !== "recording" && this.state.phase !== "preparing"))
       return;
     this.finishing = true;
     const operationToken = this.operationToken;
     this.setState({ phase: "transcribing", error: null, errorAction: null });
+    let resumeAfterEmpty = false;
 
     try {
       if (!alreadyStopped) await this.dependencies.recorder.stop();
@@ -688,7 +690,8 @@ export class VoiceInputController {
         return;
       }
       if (result.kind === "empty") {
-        this.setError(this.text(msg("No speech was detected.")), "retry", "no-speech");
+        if (ignoreEmpty) resumeAfterEmpty = true;
+        else this.setError(this.text(msg("No speech was detected.")), "retry", "no-speech");
         return;
       }
 
@@ -705,6 +708,7 @@ export class VoiceInputController {
     } finally {
       this.finishing = false;
       await this.releaseResources();
+      if (resumeAfterEmpty && this.isCurrent(operationToken)) this.setState(IDLE_STATE);
     }
   }
 

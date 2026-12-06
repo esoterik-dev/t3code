@@ -1,6 +1,6 @@
 # Voice input
 
-Dictate into the composer, citation comments, diff/file annotations, PR comments, and desktop browser annotations. Transcripts land in your draft for review—nothing is sent to an agent until you submit.
+Dictate into the composer, citation comments, diff/file annotations, PR comments, and desktop browser annotations. Ordinary dictation adds text to your draft for review.
 
 ## Choose where audio goes
 
@@ -22,6 +22,16 @@ In **Settings → Voice → Transcription**, filter by language, download a mode
 - Press the microphone button or `mod+shift+d` to start/stop (`Esc` discards; max recording length: **5 minutes**).
 - Configure tap vs. hold behavior in **Settings → Voice → Dictation shortcut** (**Auto**, **Hold**, or **Toggle**), or remap the chord in [Keybindings](./keybindings.md).
 - Pressing **Send** (or Save/Comment/Submit) while recording finishes transcription and submits automatically.
+
+## Have a voice conversation
+
+In the web or desktop composer, choose **Start voice chat** beside the microphone. The orb appears above the composer and your words appear as you speak. Pause for three seconds to send. You can adjust the pause in **Settings → Voice → Voice Chat → Silence before sending**.
+
+With a batch-only transcription model, T3 Code sends short audio segments to the selected destination for the preview, then transcribes the complete utterance when you pause. Cloud providers may bill for both.
+
+T3 Code reads new assistant text aloud as sentences arrive and listens again after the reply. Use the speaker and microphone buttons to mute either side, or the close button to end the conversation. Approvals and multiple-choice questions use the usual chat controls.
+
+Choose a model under **Voice output**. Kokoro 82M downloads on first use and generates English speech on your device. INT8 uses less memory than FP32. You can also select an installed system voice.
 
 ## Improve recognition and cleanup
 

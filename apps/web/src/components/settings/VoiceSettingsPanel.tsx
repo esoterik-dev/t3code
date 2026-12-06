@@ -26,6 +26,8 @@ import {
   type EnvironmentSpeechStatus,
   type ProjectId,
   type SpeechAcceleration,
+  SPEECH_AUTO_SEND_SILENCE_SECONDS,
+  type SpeechAutoSendSilenceSeconds,
   type SpeechBenchmarkTier,
   type SpeechCustomWords,
   type SpeechModelUnloadTimeout,
@@ -1255,7 +1257,17 @@ function TranscriptionTest(props: {
   );
 }
 
+const kokoroModelLabels = {
+  kokoro: "Kokoro 82M (INT8)",
+  "kokoro-fp32": "Kokoro 82M (FP32)",
+} as const;
+
 export function VoiceSettingsPanel() {
+  const secondsFormat = new Intl.NumberFormat(useLocale(), {
+    style: "unit",
+    unit: "second",
+    unitDisplay: "long",
+  });
   const messages = useMessages();
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -1372,6 +1384,8 @@ export function VoiceSettingsPanel() {
         "speech-post-processing-model":
           cleanupEnabled && settingsScope ? undefined : "speech-post-processing",
         "speech-correction-word": cleanupEnabled ? undefined : "speech-post-processing",
+        "interactive-voice-acceleration":
+          settings.interactiveVoiceOutput !== "system" ? undefined : "interactive-voice-output",
       }}
     >
       <SettingsSection id="voice-input" title={gt`Input`}>
@@ -1441,6 +1455,89 @@ export function VoiceSettingsPanel() {
             </Select>
           }
         />
+      </SettingsSection>
+
+      <SettingsSection id="interactive-voice" title={gt`Voice Chat`}>
+        <SettingsRow
+          {...setting("interactive-voice-delay")}
+          title={gt`Silence before sending`}
+          description={gt`How long to wait after you stop speaking before sending your message.`}
+          control={
+            <Select
+              value={String(settings.speechAutoSendSilenceSeconds)}
+              onValueChange={(value) => {
+                if (value)
+                  void updateClientSettings({
+                    speechAutoSendSilenceSeconds: Number(value) as SpeechAutoSendSilenceSeconds,
+                  });
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt`Silence before sending`}>
+                <SelectValue>
+                  {secondsFormat.format(settings.speechAutoSendSilenceSeconds)}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {SPEECH_AUTO_SEND_SILENCE_SECONDS.map((seconds) => (
+                  <SelectItem key={seconds} value={String(seconds)}>
+                    {secondsFormat.format(seconds)}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
+        <SettingsRow
+          {...setting("interactive-voice-output")}
+          title={gt`Voice output`}
+          description={gt`Choose an installed system voice or a Kokoro model for local English speech.`}
+          control={
+            <Select
+              value={settings.interactiveVoiceOutput}
+              onValueChange={(value) => {
+                if (value === "system" || value === "kokoro" || value === "kokoro-fp32")
+                  void updateClientSettings({ interactiveVoiceOutput: value });
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt`Voice output`}>
+                <SelectValue>
+                  {settings.interactiveVoiceOutput === "system"
+                    ? gt`System voice`
+                    : kokoroModelLabels[settings.interactiveVoiceOutput]}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                <SelectItem value="system">{gt`System voice`}</SelectItem>
+                <SelectItem value="kokoro">{kokoroModelLabels.kokoro}</SelectItem>
+                <SelectItem value="kokoro-fp32">{kokoroModelLabels["kokoro-fp32"]}</SelectItem>
+              </SelectPopup>
+            </Select>
+          }
+        />
+        {settings.interactiveVoiceOutput !== "system" ? (
+          <SettingsRow
+            {...setting("interactive-voice-acceleration")}
+            title={gt`Kokoro acceleration`}
+            description={gt`GPU requires WebGPU support. Kokoro downloads its model on first use.`}
+            control={
+              <Select
+                value={settings.interactiveVoiceAcceleration}
+                onValueChange={(value) => {
+                  if (value === "cpu" || value === "gpu")
+                    void updateClientSettings({ interactiveVoiceAcceleration: value });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Kokoro acceleration`}>
+                  <SelectValue>{settings.interactiveVoiceAcceleration.toUpperCase()}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem value="cpu">CPU</SelectItem>
+                  <SelectItem value="gpu">GPU</SelectItem>
+                </SelectPopup>
+              </Select>
+            }
+          />
+        ) : null}
       </SettingsSection>
 
       <SettingsSection id="voice-transcription" title={gt`Transcription`}>

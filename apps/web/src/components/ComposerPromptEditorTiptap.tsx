@@ -199,6 +199,7 @@ export interface ComposerPromptEditorProps {
   disabled: boolean;
   workspaceUnavailable?: boolean;
   placeholder: string;
+  liveTranscript?: { readonly committed: string; readonly tentative: string } | null;
   /** Rendered after the placeholder text, such as a key hint. */
   placeholderSuffix?: ReactNode;
   ariaLabel?: string | undefined;
@@ -1137,6 +1138,7 @@ function ComposerPromptEditorTiptapInner(
     className,
     placeholderClassName,
     placeholderSuffix,
+    liveTranscript,
     onChange,
     onVisibleSelectionChange,
     onCommandKeyDown,
@@ -1149,6 +1151,7 @@ function ComposerPromptEditorTiptapInner(
     editorRef,
     restoreFocusRef,
   } = props;
+  const gt = useGT();
   const richText = !literalText && (richTextEnabled ?? false);
   const expandEditorCursor = (text: string, position: number) =>
     literalText ? position : expandCollapsedComposerCursor(text, position);
@@ -2307,7 +2310,18 @@ function ComposerPromptEditorTiptapInner(
               onCopyCapture={(event) => handleCopyCut(event, false)}
               onCutCapture={(event) => handleCopyCut(event, true)}
             />
-            {isEmpty && contextRecords.size === 0 && placeholder ? (
+            {isEmpty && liveTranscript && (liveTranscript.committed || liveTranscript.tentative) ? (
+              <div
+                aria-label={gt`Live transcription`}
+                className={cn(
+                  "pointer-events-none col-start-1 row-start-1 whitespace-pre-wrap break-words leading-relaxed",
+                  placeholderClassName,
+                )}
+              >
+                {liveTranscript.committed}
+                <span className="text-muted-foreground">{liveTranscript.tentative}</span>
+              </div>
+            ) : isEmpty && contextRecords.size === 0 && placeholder ? (
               <div
                 className={cn(
                   "pointer-events-none relative col-start-1 row-start-1 leading-relaxed text-placeholder",
