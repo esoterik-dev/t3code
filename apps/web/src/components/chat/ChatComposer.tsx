@@ -86,7 +86,7 @@ import {
   useState,
 } from "react";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import {
   clampCollapsedComposerCursor,
   type ComposerTrigger,
@@ -165,6 +165,9 @@ import {
   useAttachmentUploadStore,
 } from "../../lib/attachmentUploadQueue";
 import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
+import { useDictationAutoSend } from "../../speech/useDictationAutoSend";
+import { VoiceChatReplies } from "../../speech/VoiceChatReplies";
+import { useInteractiveVoice } from "../../speech/useInteractiveVoice";
 import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
@@ -270,7 +273,18 @@ import { observeResize } from "~/lib/observeResize";
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
 import { m as resolveMessage } from "../../i18n/messages";
-import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
+import {
+  ArrowRightIcon,
+  AudioLinesIcon,
+  BuildingIcon,
+  MicIcon,
+  MicOffIcon,
+  PlayIcon,
+  ReplyIcon,
+  Volume2Icon,
+  VolumeXIcon,
+  XIcon,
+} from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
 import { assistantCitationNavigation } from "../../lib/assistantCitationNavigation";
@@ -531,6 +545,7 @@ export interface ChatComposerProps {
     | undefined;
 
   onCompactContext: () => void;
+  voiceChatOrbHost?: HTMLDivElement | null;
   onSend: (
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
@@ -1220,10 +1235,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [composerMenuAnchor, setComposerMenuAnchor] = useState<HTMLDivElement | null>(null);
   const [hasWrappedPrompt, observeWrappedPrompt] = useComposerMultilinePrompt();
   const hasMultilinePrompt = prompt.includes("\n") || hasWrappedPrompt;
+  const hiddenThread = use(HiddenThreadContext);
+  const [interactiveVoiceOwner, setInteractiveVoiceOwner] = useState<string | null>(null);
+  const [voiceChatMicrophoneMuted, setVoiceChatMicrophoneMuted] = useState(false);
+  const [voiceChatSpeakerMuted, setVoiceChatSpeakerMuted] = useState(false);
+  const interactiveVoiceThreadKey = scopedThreadKey(routeThreadRef);
+  const interactiveVoiceEnabled =
+    !hiddenThread && interactiveVoiceOwner === interactiveVoiceThreadKey;
   // A pending question stays expanded: its card moves into the banner dock,
   // so collapsing would leave the surface empty and squashed beneath it.
   const isComposerCollapsedMobile =
     isMobileViewport &&
+    !interactiveVoiceEnabled &&
     !forceExpandedOnMobile &&
     !isComposerFocused &&
     !hasMultilinePrompt &&
@@ -1250,7 +1273,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
 
   const backgroundThread = use(BackgroundThreadContext);
-  const hiddenThread = use(HiddenThreadContext);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to keydown, window blur and the desktop paste-as-text event to arm plain-text paste
   useEffect(() => {
     // A background composer listens on its own form, so it never hears the main composer's keys.
@@ -1435,6 +1457,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
     : null;
   const hasMessageToSend = composerSendState.hasSendableContent || messageHasPreparingImages;
+  const voiceChatHasDraft = activePendingProgress
+    ? activePendingProgress.customAnswer.trim().length > 0
+    : hasMessageToSend;
   const showResumeAction =
     canResume &&
     !composerDraftHasUserContent(composerDraft) &&
@@ -1457,7 +1482,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ? gt`Open composer to compact and send`
         : gt`Send message`;
   const showMobilePendingAnswerActions =
-    isMobileViewport && !isComposerCollapsedMobile && pendingPrimaryAction !== null;
+    isMobileViewport &&
+    !interactiveVoiceEnabled &&
+    !isComposerCollapsedMobile &&
+    pendingPrimaryAction !== null;
 
   const setPrompt = (nextPrompt: string) => {
     setComposerDraftPrompt(composerDraftTarget, nextPrompt);
@@ -1985,7 +2013,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onRestoreEditingQueuedAttachment?.(attachment);
     }
   };
-  const onPromptChangeStable = useStableCallback(onPromptChange);
 
   const pendingPromptCursorRef = useRef<{
     targetKey: string;
@@ -2110,8 +2137,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     environmentId,
     projectId: activeProjectId,
     projectName,
-    ownerKey: questionAttachmentTarget ?? composerDraftTargetKey,
+    ownerKey: interactiveVoiceEnabled
+      ? `voice-chat:${questionAttachmentTarget ?? composerDraftTargetKey}`
+      : (questionAttachmentTarget ?? composerDraftTargetKey),
     disabled: dictationDisabled,
+    continuous: interactiveVoiceEnabled,
     label: activeThread?.title ?? null,
     presented: !hiddenThread,
     // A question's answer lives only in this composer, so only the thread draft outlives it.
@@ -2158,6 +2188,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     },
   });
   const { blocksSubmission: voiceInputActive, submitAfterDictation } = speechInput;
+  const voiceChatCapturing =
+    interactiveVoiceEnabled &&
+    (speechInput.state.phase === "recording" || speechInput.state.phase === "preparing");
+  const handlePromptChange = (...args: Parameters<typeof onPromptChange>) => {
+    const [nextPrompt, , , , , textChanged] = args;
+    if (voiceChatCapturing && textChanged && nextPrompt.trim()) speechInput.cancel();
+    onPromptChange(...args);
+  };
+  const handlePromptChangeStable = useStableCallback(handlePromptChange);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a voice session belongs to the chat that opened its microphone
+  useEffect(() => {
+    if (
+      interactiveVoiceOwner !== null &&
+      (hiddenThread || interactiveVoiceOwner !== interactiveVoiceThreadKey)
+    ) {
+      setInteractiveVoiceOwner(null);
+    }
+  }, [hiddenThread, interactiveVoiceOwner, interactiveVoiceThreadKey]);
   // A compact footer gives the dictation capsule the whole row beside the send button.
   const dictationTakesFooter = isComposerFooterCompact && speechInput.state.phase !== "idle";
   const submissionTarget = activePendingProgress ? "pending-user-input" : "provider-turn";
@@ -2187,7 +2235,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech: speechInput,
-    disabled: dictationDisabled,
+    disabled: dictationDisabled || interactiveVoiceEnabled,
     terminalOpen,
     modelPickerOpen: isComposerModelPickerOpen,
     ...(backgroundThread ? { targetRef: composerFormRef } : {}),
@@ -2443,7 +2491,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (
       dispatchMode?: ComposerDispatchMode,
       submissionIntent?: ComposerSubmissionIntent,
-      options?: { readonly afterDictation?: boolean },
+      options?: { readonly afterDictation?: boolean; readonly interactiveVoice?: boolean },
     ) => void
   >(() => {});
   const submitComposer = (
@@ -2454,8 +2502,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       readonly afterDictation?: boolean;
       readonly fromShortcut?: boolean;
       readonly ctrlEnter?: boolean;
+      readonly interactiveVoice?: boolean;
     },
   ) => {
+    if (
+      options?.interactiveVoice &&
+      (!interactiveVoiceEnabled ||
+        (options.afterDictation && (voiceChatMicrophoneMuted || dictationDisabled)))
+    )
+      return false;
     if (voiceInputActive && !options?.afterDictation) {
       event?.preventDefault();
       const queuedOwnerKey = attachmentTargetKey;
@@ -2477,10 +2532,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         const stillLive =
           composerMountedRef.current && attachmentTargetKeyRef.current === queuedOwnerKey;
         if (stillLive) {
-          submitComposerRef.current(dispatchMode, submissionIntent, { afterDictation: true });
+          submitComposerRef.current(dispatchMode, submissionIntent, {
+            afterDictation: true,
+            ...(options?.interactiveVoice ? { interactiveVoice: true } : {}),
+          });
           return;
         }
         if (
+          options?.interactiveVoice ||
           !capturedDetachedSend ||
           !capturedSendContext ||
           pendingDraftWork.has(queuedOwnerKey) ||
@@ -2583,6 +2642,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onSend(
           sendEvent,
           dispatchMode ??
+            (options?.interactiveVoice && phase === "running" && !activePendingProgress
+              ? canSteer
+                ? "steer"
+                : "queue"
+              : undefined) ??
             resolveComposerDispatchMode({
               running: phase === "running" || phase === "connecting",
               alternateModifier: false,
@@ -2634,9 +2698,89 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           activeTurnDefault: followUpBehavior,
         }),
         intent,
+        interactiveVoiceEnabled ? { interactiveVoice: true } : undefined,
       );
     },
   });
+  const voicePreview = speechInput.preview;
+  const recognizedVoiceSpeech =
+    voicePreview !== null && /[\p{L}\p{N}]/u.test(voicePreview.committed + voicePreview.tentative);
+  const autoSendInSeconds = useDictationAutoSend({
+    enabled: interactiveVoiceEnabled && !voiceChatMicrophoneMuted && !dictationDisabled,
+    silenceSeconds: settings.speechAutoSendSilenceSeconds,
+    phase: speechInput.state.phase,
+    startedAt: speechInput.recordingStartedAt,
+    level: speechInput.level,
+    recognizedSpeech: recognizedVoiceSpeech,
+    onSilence: () => {
+      if (
+        interactiveVoiceEnabled &&
+        !voiceChatMicrophoneMuted &&
+        !dictationDisabled &&
+        speechInput.state.phase === "recording"
+      ) {
+        submitComposerStable(undefined, undefined, undefined, { interactiveVoice: true });
+      }
+    },
+  });
+  const interactiveVoice = useInteractiveVoice({
+    enabled: interactiveVoiceEnabled,
+    microphoneMuted: voiceChatMicrophoneMuted,
+    speakerMuted: voiceChatSpeakerMuted,
+    canListen:
+      speechInput.available &&
+      !speechInput.setup.open &&
+      !dictationDisabled &&
+      !submissionBlocked &&
+      !isSendBusy &&
+      !voiceChatHasDraft &&
+      ((phase !== "running" && phase !== "connecting") || activePendingProgress !== null) &&
+      !isEditingQueuedMessage,
+    phase: speechInput.state.phase,
+    secondsRemaining: autoSendInSeconds,
+    output: settings.interactiveVoiceOutput,
+    acceleration: settings.interactiveVoiceAcceleration,
+    start: speechInput.start,
+    cancel: speechInput.cancel,
+    onPlaybackError: () => {
+      setVoiceChatSpeakerMuted(true);
+      toastManager.add({
+        type: "error",
+        title: gt`Voice Chat could not play audio. Check the voice output settings.`,
+      });
+    },
+  });
+  const endInteractiveVoice = () => {
+    speechInput.cancel();
+    interactiveVoice.stopPlayback();
+    setInteractiveVoiceOwner(null);
+  };
+  const voiceChatMicrophoneLabel = voiceChatMicrophoneMuted
+    ? gt`Unmute microphone`
+    : gt`Mute microphone`;
+  const voiceChatSpeakerLabel = voiceChatSpeakerMuted ? gt`Unmute speaker` : gt`Mute speaker`;
+  const voiceChatEndLabel = gt`End Voice Chat`;
+  const voiceChatError = speechInput.state.phase === "error" ? speechInput.state.error : null;
+  const voiceChatActivity = interactiveVoice.speaking
+    ? "speaking"
+    : voiceChatMicrophoneMuted
+      ? "muted"
+      : autoSendInSeconds !== null || speechInput.state.phase === "transcribing"
+        ? "sending"
+        : speechInput.state.phase === "recording"
+          ? "listening"
+          : "ready";
+  const voiceChatStatus =
+    voiceChatError ??
+    (voiceChatActivity === "speaking"
+      ? gt`Speaking`
+      : voiceChatActivity === "muted"
+        ? gt`Microphone muted`
+        : autoSendInSeconds !== null
+          ? gt`Sending in ${{ seconds: autoSendInSeconds }}s`
+          : voiceChatActivity === "listening"
+            ? gt`Listening`
+            : gt`Voice Chat is active`);
   const handleSubmitMessage = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
     const running = phase === "running" || phase === "connecting";
@@ -2650,6 +2794,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         canSteer,
       }),
       running && alternateModifier ? "alternate" : undefined,
+      interactiveVoiceEnabled ? { interactiveVoice: true } : undefined,
     );
   };
   const handleSubmitMessageStable = useStableCallback(handleSubmitMessage);
@@ -2806,6 +2951,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             !event.metaKey &&
             !event.shiftKey &&
             !event.altKey,
+          interactiveVoice: interactiveVoiceEnabled,
         }),
       promptSuggestion: offeredPromptSuggestion,
       dismissPromptSuggestion,
@@ -4274,6 +4420,31 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           onPickFiles={addComposerAttachmentsAndFocus}
         />
       ) : null}
+      {interactiveVoiceEnabled && props.voiceChatOrbHost
+        ? createPortal(
+            <div className="pointer-events-none flex flex-col items-center gap-2 pb-5">
+              <VoiceChatReplies threadRef={routeThreadRef} enqueue={interactiveVoice.enqueue} />
+              <div
+                aria-hidden="true"
+                data-testid="voice-chat-orb"
+                data-voice-chat-orb={voiceChatActivity}
+                className={cn(
+                  "size-16 rounded-full bg-voice-orb shadow-lg ring-1 ring-inset ring-white/10 motion-safe:transition-[scale,filter,opacity] motion-safe:duration-200 sm:size-22",
+                  voiceChatActivity === "speaking" && "scale-110 brightness-125",
+                  voiceChatActivity === "sending" && "scale-95 brightness-110",
+                  voiceChatActivity === "muted" && "opacity-60 saturate-50",
+                )}
+              />
+              <div
+                role="status"
+                className={voiceChatError ? "text-xs text-destructive" : "sr-only"}
+              >
+                {voiceChatStatus}
+              </div>
+            </div>,
+            props.voiceChatOrbHost,
+          )
+        : null}
       <div className="relative">
         <div
           data-chat-composer-main-surface="true"
@@ -4481,6 +4652,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           )
                         : undefined
                     }
+                    liveTranscript={interactiveVoiceEnabled ? voicePreview : null}
                     editorRef={composerEditorRef}
                     richTextEnabled={settings.composerRichTextEnabled}
                     literalText={isLiteralPendingAnswer}
@@ -4492,7 +4664,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     importContextFragment={importContextFragmentStable}
                     skills={selectedProviderSkills}
                     className={cn(showMobilePendingAnswerActions && "max-sm:pb-12")}
-                    onChange={onPromptChangeStable}
+                    onChange={handlePromptChangeStable}
                     onCommandKeyDown={onComposerCommandKeyStable}
                     onPageScrollKeyDown={onPageScrollKeyDown}
                     onPageScrollKeyUp={onPageScrollKeyUp}
@@ -4550,7 +4722,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       projectSelectionRequired ||
                       isChoiceOnlyPendingQuestion ||
                       activePendingIsResponding ||
-                      speechInput.freezesEditor
+                      (speechInput.freezesEditor && !voiceChatCapturing)
                     }
                     workspaceUnavailable={isChoiceOnlyPendingQuestion}
                   />
@@ -4584,7 +4756,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               message={providerInputSubmissionError?.message ?? composerSubmissionError}
             />
 
-            {speechInput.preview ? (
+            {!interactiveVoiceEnabled && speechInput.preview ? (
               // column-reverse pins the scroll to the bottom; the single inner div keeps the text in normal order.
               <div
                 aria-label={gt`Live transcription`}
@@ -4597,7 +4769,50 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </div>
             ) : null}
 
-            {isComposerCollapsedMobile && speechInput.state.phase === "idle" ? null : (
+            {interactiveVoiceEnabled ? (
+              <div
+                data-chat-composer-footer="true"
+                className="flex items-center justify-end gap-1.5 px-2 pb-2"
+              >
+                <Button
+                  type="button"
+                  variant={voiceChatSpeakerMuted ? "secondary" : "ghost"}
+                  size="icon-sm"
+                  aria-label={voiceChatSpeakerLabel}
+                  aria-pressed={voiceChatSpeakerMuted}
+                  title={voiceChatSpeakerLabel}
+                  onClick={() => {
+                    if (!voiceChatSpeakerMuted) interactiveVoice.stopPlayback();
+                    setVoiceChatSpeakerMuted(!voiceChatSpeakerMuted);
+                  }}
+                >
+                  {voiceChatSpeakerMuted ? <VolumeXIcon /> : <Volume2Icon />}
+                </Button>
+                <Button
+                  type="button"
+                  variant={voiceChatMicrophoneMuted ? "secondary" : "ghost"}
+                  size="icon-sm"
+                  aria-label={voiceChatMicrophoneLabel}
+                  aria-pressed={voiceChatMicrophoneMuted}
+                  title={voiceChatMicrophoneLabel}
+                  onClick={() => {
+                    if (!voiceChatMicrophoneMuted) speechInput.cancel();
+                    setVoiceChatMicrophoneMuted(!voiceChatMicrophoneMuted);
+                  }}
+                >
+                  {voiceChatMicrophoneMuted ? <MicOffIcon /> : <MicIcon />}
+                </Button>
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  aria-label={voiceChatEndLabel}
+                  title={voiceChatEndLabel}
+                  onClick={endInteractiveVoice}
+                >
+                  <XIcon />
+                </Button>
+              </div>
+            ) : isComposerCollapsedMobile && speechInput.state.phase === "idle" ? null : (
               <div
                 data-chat-composer-footer="true"
                 className={cn(
@@ -4684,25 +4899,49 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         />
                       </>
                     ) : null}
-                    <VoiceInputSetup
-                      environmentId={speechInput.transcriptionEnvironmentId}
-                      open={speechInput.setup.open}
-                      step={speechInput.setup.step}
-                      status={speechInput.status}
-                      model={speechInput.setup.model}
-                      language={speechInput.setup.language}
-                      downloading={speechInput.setup.downloading}
-                      error={speechInput.setup.error}
-                      onOpenChange={speechInput.setup.setOpen}
-                      onRetryCatalog={speechInput.setup.retryCatalog}
-                      onDownload={() => void speechInput.setup.download()}
-                      onCancelDownload={() => void speechInput.setup.cancelDownload()}
-                      onStartRecording={() => void speechInput.setup.startRecording()}
-                    />
+                    {speechInput.available ? (
+                      <Button
+                        type="button"
+                        variant="default"
+                        size="icon-sm-pill"
+                        aria-label={gt`Start voice chat`}
+                        title={gt`Start voice chat`}
+                        disabled={
+                          dictationDisabled ||
+                          voiceInputActive ||
+                          isEditingQueuedMessage ||
+                          voiceChatHasDraft
+                        }
+                        onClick={() => {
+                          interactiveVoice.begin();
+                          setVoiceChatMicrophoneMuted(false);
+                          setVoiceChatSpeakerMuted(false);
+                          setInteractiveVoiceOwner(interactiveVoiceThreadKey);
+                          scheduleComposerFocus();
+                        }}
+                      >
+                        <AudioLinesIcon />
+                      </Button>
+                    ) : null}
                   </ComposerFooterPrimaryActions>
                 </div>
               </div>
             )}
+            <VoiceInputSetup
+              environmentId={speechInput.transcriptionEnvironmentId}
+              open={speechInput.setup.open}
+              step={speechInput.setup.step}
+              status={speechInput.status}
+              model={speechInput.setup.model}
+              language={speechInput.setup.language}
+              downloading={speechInput.setup.downloading}
+              error={speechInput.setup.error}
+              onOpenChange={speechInput.setup.setOpen}
+              onRetryCatalog={speechInput.setup.retryCatalog}
+              onDownload={() => void speechInput.setup.download()}
+              onCancelDownload={() => void speechInput.setup.cancelDownload()}
+              onStartRecording={() => void speechInput.setup.startRecording()}
+            />
             {showInlineRestingControls ? (
               <div className="h-8">
                 <div

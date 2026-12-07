@@ -85,6 +85,7 @@ type HookInput = {
   readonly projectName?: string | null | undefined;
   readonly ownerKey: string;
   readonly disabled?: boolean | undefined;
+  readonly continuous?: boolean | undefined;
   /**
    * Until a destination is chosen, voice input is offered and its first gesture opens Voice
    * settings. False hides it instead, for editors whose draft would not survive the navigation.
@@ -317,13 +318,15 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     };
     // Once this editor shows another draft, its environment and cleanup must not see this one.
     const startContext = readContext();
-    const persistent = latestRef.current.input.persistentDraft ?? null;
+    const continuous = latestRef.current.input.continuous === true;
+    const persistent = continuous ? null : (latestRef.current.input.persistentDraft ?? null);
     // While this editor shows the owner, the live editor is the draft; otherwise the stored one.
     const live = () => mountedRef.current && latestRef.current.input.ownerKey === owner;
     return {
       ownerKey: owner,
       label: latestRef.current.input.label ?? null,
       persistent: persistent !== null,
+      continuous,
       open: persistent?.open ?? null,
       readDraft: () => {
         if (live()) return latestRef.current.input.readDraft();

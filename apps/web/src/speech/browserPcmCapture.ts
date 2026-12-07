@@ -1,3 +1,5 @@
+import type { SpeechStreamText } from "@t3tools/contracts";
+import { createBatchVoicePreview } from "./batchVoicePreview";
 import {
   VoiceTranscriptionError,
   type PreparedVoiceTranscription,
@@ -20,6 +22,8 @@ type PreparedBrowserTranscription = PreparedVoiceTranscription & {
 
 export function createBrowserPcmCapture(
   input: {
+    readonly voiceChatPreview?: () => boolean;
+    readonly onText?: (text: SpeechStreamText) => void;
     readonly getMicrophoneId: () => string | Promise<string>;
     readonly onLevel: (level: number) => void;
     readonly onDurationLimit: () => void;
@@ -37,6 +41,7 @@ export function createBrowserPcmCapture(
   let worklet: AudioWorkletNode | undefined;
   let durationTimer: ReturnType<typeof setTimeout> | undefined;
   let signal: AbortSignal | undefined;
+  let batchPreview: ReturnType<typeof createBatchVoicePreview> | undefined;
   let stopAcceptingAudio: (() => void) | undefined;
   let feed: ((pcm: Float32Array) => void) | undefined;
   let stopped:
@@ -59,6 +64,7 @@ export function createBrowserPcmCapture(
     stopAcceptingAudio?.();
     stopAcceptingAudio = undefined;
     feed = undefined;
+    batchPreview = undefined;
     input.onLevel(0);
   };
 
@@ -120,7 +126,10 @@ export function createBrowserPcmCapture(
             return;
           }
           if (feed) feed(data);
-          else chunks.push(data);
+          else {
+            chunks.push(data);
+            batchPreview?.feed(data);
+          }
         };
         node.onprocessorerror = () => {
           stopped?.reject(new Error(m(msg("Microphone processing failed."))));
@@ -193,6 +202,7 @@ export function createBrowserPcmCapture(
         };
         const canStream = () => acceptingAudio && !options.signal.aborted;
         let streaming: VoiceStreamingSession | undefined;
+        let preview: typeof batchPreview;
         let destination: PreparedBrowserTranscription | undefined;
         const pending = prepare(options, canStream)
           .then((prepared) => {
@@ -203,6 +213,15 @@ export function createBrowserPcmCapture(
               feed = prepared.streaming.feed;
               for (const chunk of chunks) feed(chunk);
               chunks = [];
+            } else if (canStream() && input.voiceChatPreview?.() && input.onText) {
+              preview = createBatchVoicePreview(
+                prepared.transcribe,
+                options.signal,
+                canStream,
+                input.onText,
+              );
+              batchPreview = preview;
+              for (const chunk of chunks) preview.feed(chunk);
             }
             return prepared;
           })
@@ -227,6 +246,8 @@ export function createBrowserPcmCapture(
           },
           async transcribe(uri, transcriptionOptions) {
             const prepared = await pending;
+            await preview?.settle();
+            transcriptionOptions.signal.throwIfAborted();
             return prepared.transcribe(uri, transcriptionOptions);
           },
         };

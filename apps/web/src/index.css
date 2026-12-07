@@ -183,6 +183,12 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
    the variables and Settings -> Appearance can override them at runtime. The
    default stacks are mirrored in `appearanceFonts.ts`. */
 @theme {
+  --background-image-voice-orb: radial-gradient(
+    ellipse at 35% 107%,
+    white 8%,
+    #b4d5ff 28%,
+    #295ce8 66%
+  );
   --font-sans:
     -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
   --font-mono:

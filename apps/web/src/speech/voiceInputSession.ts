@@ -31,6 +31,7 @@ import {
   createBrowserVoiceInputPlatform,
 } from "./browserVoiceInput";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
+import { DICTATION_ARM_LEVEL } from "./dictationSilence";
 import { bindAudioGrant, readCleanupGrant } from "./voiceConsent";
 import { msg } from "gt-react";
 import { m } from "../i18n/messages";
@@ -60,6 +61,7 @@ export type VoiceInputTarget = {
   readonly label: string | null;
   /** A target that can outlive its editor (a thread draft) keeps recording when the owner changes. */
   readonly persistent: boolean;
+  readonly continuous: boolean;
   readonly open: (() => void) | null;
   readonly readDraft: () => DraftInput | null;
   readonly commitDraft: (text: string, selection: DraftInput["selection"]) => void;
@@ -108,6 +110,7 @@ export class VoiceInputSession {
   readonly key: SessionKey;
   private readonly controller: VoiceInputController;
   private target: VoiceInputTarget | null = null;
+  private heardSound = false;
   private pendingSubmission: {
     readonly ownerKey: string;
     readonly submit: (text: string) => void;
@@ -137,6 +140,10 @@ export class VoiceInputSession {
     const platformInput = {
       hasAudioConsent,
       getStatusListener: () => this.onSpeechStatus,
+      voiceChatPreview: () => this.target?.continuous === true,
+      onText: (preview: SpeechStreamText) => {
+        if (!this.disposed) this.publishActivity({ ...this.activity, preview });
+      },
       getStreamingEnabled: () =>
         this.target?.readContext().clientSettings.speechStreaming ??
         DEFAULT_CLIENT_SETTINGS.speechStreaming,
@@ -174,8 +181,15 @@ export class VoiceInputSession {
         };
       },
       getMicrophoneId: chooseRecordingMicrophone,
-      onLevel: (level: number) => this.publishActivity({ ...this.activity, level }),
-      onDurationLimit: () => void this.controller.stop(),
+      onLevel: (level: number) => {
+        if (level >= DICTATION_ARM_LEVEL) this.heardSound = true;
+        this.publishActivity({ ...this.activity, level });
+      },
+      onDurationLimit: () => {
+        if (this.controller.currentState.phase !== "recording") return;
+        if (this.target?.continuous && !this.heardSound) this.cancel();
+        else void this.stop();
+      },
       onError: (message: string, code?: VoiceInputErrorCode) => {
         if (!this.disposed) void this.controller.interruptRecording(message, null, code);
       },
@@ -186,9 +200,6 @@ export class VoiceInputSession {
           prepared: key.prepared,
           cloudProvider: key.cloudProvider,
           cloudModel: key.cloudModel,
-          onText: (preview) => {
-            if (!this.disposed) this.publishActivity({ ...this.activity, preview });
-          },
         })
       : createAppleSpeechVoiceInputPlatform(platformInput);
     const postProcess: NonNullable<VoiceInputControllerDependencies["postProcess"]> = (
@@ -302,6 +313,7 @@ export class VoiceInputSession {
       this.target?.ownerKey !== target.ownerKey;
     if (busyElsewhere) return Promise.resolve();
     this.pendingSubmission = null;
+    this.heardSound = false;
     this.target = target;
     this.onSpeechStatus = onSpeechStatus;
     this.publishActivity(SILENT_ACTIVITY);
@@ -328,13 +340,13 @@ export class VoiceInputSession {
     }
     this.pendingSubmission = { ownerKey, submit };
     if (this.controller.currentState.phase === "recording") {
-      void this.controller.stop();
+      void this.stop();
     }
     return true;
   }
 
   stop(): Promise<void> {
-    return this.controller.stop();
+    return this.controller.stop({ ignoreEmpty: this.target?.continuous === true });
   }
 
   cancel(): void {

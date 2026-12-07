@@ -404,6 +404,16 @@ export type ModelPreferences = {
 export const VoiceShortcutMode = Schema.Literals(["auto", "hold", "toggle"]);
 export type VoiceShortcutMode = typeof VoiceShortcutMode.Type;
 
+/** Pauses offered for ending a dictation on silence; the shortest still leaves time to think. */
+export const SPEECH_AUTO_SEND_SILENCE_SECONDS = [1, 2, 3, 5, 10, 15, 20, 30] as const;
+export const SpeechAutoSendSilenceSeconds = Schema.Literals(SPEECH_AUTO_SEND_SILENCE_SECONDS);
+export type SpeechAutoSendSilenceSeconds = typeof SpeechAutoSendSilenceSeconds.Type;
+const DEFAULT_SPEECH_AUTO_SEND_SILENCE_SECONDS: SpeechAutoSendSilenceSeconds = 3;
+export const InteractiveVoiceOutput = Schema.Literals(["system", "kokoro", "kokoro-fp32"]);
+export type InteractiveVoiceOutput = typeof InteractiveVoiceOutput.Type;
+export const InteractiveVoiceAcceleration = Schema.Literals(["cpu", "gpu"]);
+export type InteractiveVoiceAcceleration = typeof InteractiveVoiceAcceleration.Type;
+
 export const VoiceMicrophoneEntry = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("default") }),
   Schema.Struct({ kind: Schema.Literal("device"), deviceId: Schema.String, label: Schema.String }),
@@ -628,6 +638,15 @@ export const ClientSettingsSchema = Schema.Struct({
     ),
   ),
   speechCorrectionWord: SpeechCorrectionCue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  speechAutoSendSilenceSeconds: SpeechAutoSendSilenceSeconds.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SPEECH_AUTO_SEND_SILENCE_SECONDS)),
+  ),
+  interactiveVoiceOutput: InteractiveVoiceOutput.pipe(
+    Schema.withDecodingDefault(Effect.succeed("kokoro")),
+  ),
+  interactiveVoiceAcceleration: InteractiveVoiceAcceleration.pipe(
+    Schema.withDecodingDefault(Effect.succeed("cpu")),
+  ),
   // A locale code or "system". Open string so new locales and downgrades need no migration.
   language: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("en"))),
   snapShotEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -2517,6 +2536,9 @@ export const ClientSettingsPatch = Schema.Struct({
   speechRemoveFillerWords: Schema.optionalKey(Schema.Boolean),
   speechPostProcessingPrompt: Schema.optionalKey(SpeechPostProcessingPromptSettings),
   speechCorrectionWord: Schema.optionalKey(SpeechCorrectionCue),
+  speechAutoSendSilenceSeconds: Schema.optionalKey(SpeechAutoSendSilenceSeconds),
+  interactiveVoiceOutput: Schema.optionalKey(InteractiveVoiceOutput),
+  interactiveVoiceAcceleration: Schema.optionalKey(InteractiveVoiceAcceleration),
   language: Schema.optionalKey(Schema.String),
   snapShotEnabled: Schema.optionalKey(Schema.Boolean),
   snapShotIncludeAccessibility: Schema.optionalKey(Schema.Boolean),

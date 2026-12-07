@@ -37,6 +37,7 @@ export function createBrowserVoiceInputPlatform(input: {
   readonly getTranscriptionOptions: () => SpeechTranscriptionOptions;
   readonly getStatusListener?: () => ((status: EnvironmentSpeechStatus) => void) | undefined;
   readonly getStreamingEnabled: () => boolean;
+  readonly voiceChatPreview?: () => boolean;
   readonly getMicrophoneId: () => string | Promise<string>;
   readonly onLevel: (level: number) => void;
   readonly onDurationLimit: () => void;
@@ -46,7 +47,8 @@ export function createBrowserVoiceInputPlatform(input: {
   return createBrowserPcmCapture(input, async (options, canStream) => {
     const onStatus = input.getStatusListener?.();
     const recordingOptions = input.getTranscriptionOptions();
-    const streamingEnabled = input.getStreamingEnabled();
+    const voiceChat = input.voiceChatPreview?.() === true;
+    const streamingEnabled = voiceChat || input.getStreamingEnabled();
     const transcribeRecording = async (
       uri: string,
       { signal: transcriptionSignal }: VoiceTranscriptionOptions,
@@ -126,6 +128,7 @@ export function createBrowserVoiceInputPlatform(input: {
     const batch = { locale: batchLocale, transcribe: transcribeRecording };
     if (
       !canStream() ||
+      (voiceChat && !nativeStreaming) ||
       (status.supportsStreaming ? !nativeStreaming : !status.supportsBufferedStreaming)
     ) {
       return batch;
@@ -161,6 +164,8 @@ async function waitForAppleSpeech<T>(request: Promise<T>, signal: AbortSignal): 
 
 /** Records like the environment path, then transcribes in the desktop main process; audio stays on this Mac. */
 export function createAppleSpeechVoiceInputPlatform(input: {
+  readonly voiceChatPreview?: () => boolean;
+  readonly onText?: (text: SpeechStreamText) => void;
   readonly hasAudioConsent: () => boolean;
   readonly getTranscriptionOptions: () => SpeechTranscriptionOptions;
   readonly getMicrophoneId: () => string | Promise<string>;
