@@ -70,6 +70,31 @@ describe("RemoteRequestHeaders", () => {
     }
   });
 
+  it("keeps Origin for Hugging Face model downloads, which echo it back for CORS", () => {
+    for (const url of [
+      "https://huggingface.co/Supertone/supertonic-3/resolve/main/onnx/text_encoder.onnx",
+      "https://cdn-lfs.hf.co/repos/aa/bb/model.onnx",
+    ]) {
+      const headers = stripDesktopOriginHeaders(packagedPolicy, {
+        url,
+        webContentsId: 42,
+        frame: { parent: null },
+        requestHeaders: { Origin: "t3code://app", "Sec-Fetch-Site": "cross-site" },
+      });
+      assert.isUndefined(headers);
+    }
+    // A look-alike host is still stripped.
+    assert.deepEqual(
+      stripDesktopOriginHeaders(packagedPolicy, {
+        url: "https://nothuggingface.co/model.onnx",
+        webContentsId: 42,
+        frame: { parent: null },
+        requestHeaders: { Origin: "t3code://app" },
+      }),
+      {},
+    );
+  });
+
   it("never touches sandboxed iframes (Origin: null), subframes, or other webContents", () => {
     assert.isUndefined(
       stripDesktopOriginHeaders(packagedPolicy, {

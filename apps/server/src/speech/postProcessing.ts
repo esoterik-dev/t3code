@@ -31,7 +31,7 @@ export class SpeechPostProcessing extends Context.Service<
 // The reply length is bounded so a long tool-heavy turn cannot overflow the cleanup model.
 const MAX_SUMMARY_REPLY_CHARS = 60_000;
 
-function buildVoiceReplySummaryPrompt(request: string, reply: string): string {
+export function buildVoiceReplySummaryPrompt(request: string, reply: string): string {
   const trimmedReply =
     reply.length > MAX_SUMMARY_REPLY_CHARS
       ? `${reply.slice(0, MAX_SUMMARY_REPLY_CHARS / 2)}
