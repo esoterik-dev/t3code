@@ -42,6 +42,11 @@ interface PendingActionState {
 interface ComposerPrimaryActionsProps {
   /** Footer controls (dictation) that always sit right before the primary button. */
   children?: ReactNode;
+  /**
+   * Takes the send button's place while there is nothing to send, such as Start voice chat.
+   * It also sits beside Stop and the question buttons, where Send has its own job.
+   */
+  emptyAction?: ReactNode;
   compact: boolean;
   canOperateThread: boolean;
   pendingAction: PendingActionState | null;
@@ -235,6 +240,7 @@ export function CollapsedComposerStopAction({
 
 export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   children,
+  emptyAction = null,
   compact,
   canOperateThread,
   pendingAction,
@@ -336,6 +342,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           )
         ) : null}
         {children}
+        {emptyAction}
         <button
           type="submit"
           className={cn(messageActionPillClassName, "h-8 sm:h-7", compact ? "px-3" : "px-4")}
@@ -380,6 +387,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     return (
       <>
         {children}
+        {emptyAction}
         {renderStopGenerationButton(false)}
       </>
     );
@@ -490,7 +498,15 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     </button>
   );
 
-  const submit = (
+  const showEmptyAction =
+    emptyAction !== null &&
+    !hasSendableContent &&
+    !showResume &&
+    !isEditingQueuedMessage &&
+    !isBusyOrHeld;
+  const submit = showEmptyAction ? (
+    emptyAction
+  ) : (
     <Tooltip key="submit">
       <TooltipTrigger render={<span className="inline-flex" />}>{sendButton}</TooltipTrigger>
       <TooltipPopup>{submitTooltip}</TooltipPopup>

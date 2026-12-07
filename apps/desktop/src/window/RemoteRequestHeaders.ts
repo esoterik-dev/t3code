@@ -69,6 +69,16 @@ function hasExactDesktopOriginHeader(
   return matched;
 }
 
+// Kokoro downloads its speech model from Hugging Face, which echoes the caller's Origin instead of
+// allowing every origin, so the desktop origin must reach it (its CDN answers with `*`).
+const CORS_ORIGIN_HOSTNAMES = ["huggingface.co", "hf.co"];
+
+function isCorsOriginHost(hostname: string): boolean {
+  return CORS_ORIGIN_HOSTNAMES.some(
+    (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
+  );
+}
+
 function shouldPreserveOriginHeader(policy: MainWindowRequestHeaderPolicy, url: URL): boolean {
   const hostname = normalizeHostname(url.hostname);
   if (
@@ -77,6 +87,7 @@ function shouldPreserveOriginHeader(policy: MainWindowRequestHeaderPolicy, url: 
   ) {
     return true;
   }
+  if (isCorsOriginHost(hostname)) return true;
   if (!policy.isDevelopment) return false;
   if (policy.devServerOrigin !== undefined && toHttpOrigin(url) === policy.devServerOrigin) {
     return true;

@@ -183,12 +183,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
    the variables and Settings -> Appearance can override them at runtime. The
    default stacks are mirrored in `appearanceFonts.ts`. */
 @theme {
-  --background-image-voice-orb: radial-gradient(
-    ellipse at 35% 107%,
-    white 8%,
-    #b4d5ff 28%,
-    #295ce8 66%
-  );
+  /* Voice Chat's floating pill keeps one dark look over other apps, whatever the app theme. */
+  --color-voice-widget: #1e1e1e;
+  /* The blue glow under the composer's Voice Chat orb, in the orb's own colour. */
+  --drop-shadow-voice-orb: 0 6px 18px rgb(41 92 232 / 35%);
   --font-sans:
     -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
   --font-mono:

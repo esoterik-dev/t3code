@@ -31,7 +31,24 @@ With a batch-only transcription model, T3 Code sends short audio segments to the
 
 T3 Code reads new assistant text aloud as sentences arrive and listens again after the reply. Use the speaker and microphone buttons to mute either side, or the close button to end the conversation. Approvals and multiple-choice questions use the usual chat controls.
 
-Choose a model under **Voice output**. Kokoro 82M downloads on first use and generates English speech on your device. INT8 uses less memory than FP32. You can also select an installed system voice.
+In the desktop app, type **/voice** in the composer, choose the picture-in-picture button in the Voice Chat controls (it shows and hides the pill), or turn on **Settings → Voice → Voice Chat → Floating window** to show a small always-on-top pill. It starts and ends Voice Chat in the thread open in the main window, mutes the microphone or speaker, and its pencil button starts a new chat from a typed message. Voice Chat keeps working while the main window is minimized. Drag the pill by its edge or background to move it: the cursor turns into a hand there. The minus button at the end of the pill, **/voice**, or the picture-in-picture button again hides it without ending Voice Chat.
+
+**Read replies** chooses what Voice Chat says. **Verbose** reads the whole reply as the agent writes it. **Summary** waits for the turn to finish, then sends your message and the reply to the transcript cleanup model, which writes a short spoken answer; the chat still shows the full reply. If the summary fails, Voice Chat reads the full reply.
+
+With **Interrupt when I speak** on, talking over a reply stops it and starts listening. If the agent is still working, what you say is sent as a steer or queued follow-up. Echo cancellation removes most of a voice model's or speech server's audio from the microphone, but the system voice can trigger an interruption through speakers, so use headphones or turn the setting off.
+
+With **Acknowledge messages** on, Voice Chat says a short phrase such as "On it" as soon as your spoken message is sent. **Speaking speed** sets how fast replies are read, from 0.75× to 2×. With Kokoro, **Voice** picks one of its 28 English voices, American or British; each voice downloads the first time it speaks.
+
+Under **Speak replies with**, choose one of:
+
+- **System voice**: a voice installed with your operating system.
+- **Voice model**: a neural voice that runs in the app, on your device. Under **Models**, download or delete each model and filter to the downloaded ones; otherwise a model downloads from Hugging Face the first time it speaks.
+  - **Supertonic 3** (recommended, about 400 MB): ten voices in 31 languages, and fast even on the CPU. Pick the **Voice** and the **Language** replies are read in.
+  - **Kokoro** INT8 or FP32: 28 English voices. INT8 is smaller and uses less memory; with **Advanced → Hardware** set to GPU, Kokoro always uses FP32, the only Kokoro model that speaks correctly on WebGPU.
+  - **Chatterbox Turbo** (about 720 MB): speaks in a default voice or in your own. Choose **Add recording** under **Voice** and pick 5 to 20 seconds of one person speaking clearly; any audio format works. It is slow on the CPU, so set **Advanced → Hardware** to GPU. The model has no speed control of its own, so Voice Chat changes the speed afterwards without changing the pitch.
+- **Speech server**: a text-to-speech server you run that offers the OpenAI speech API (`POST /v1/audio/speech`). Enter its **Address**, and optionally a **Model**, **Voice** and **API key**. The server must allow requests from the app (CORS) and return WAV audio. The API key is saved in the app's settings on this device, not in a keychain.
+
+**Advanced → Hardware** applies to all voice models: GPU uses WebGPU and falls back to the CPU when WebGPU isn't available.
 
 ## Improve recognition and cleanup
 
@@ -44,4 +61,5 @@ Choose a model under **Voice output**. Kokoro 82M downloads on first use and gen
 
 - **Microphone priority**: Rank built-in, wired, Bluetooth, and CarPlay (iOS) devices in **Settings → Voice**—T3 Code uses the first connected device in the list.
 - **Test**: Use **Test microphone** (local 10-second loopback, no transcription) to verify input, and **Test model** to preview raw transcription without cleanup.
+- **Test voice chat**: Use **Test voice** in **Settings → Voice → Voice Chat** (on the selected voice model, in the speech server settings, or next to the system voice) to hear a sample reply exactly as Voice Chat reads assistant messages. The first test of a voice model downloads it.
 - Browser recording requires **HTTPS** or `localhost`—for plain-HTTP remote servers, use the desktop app.

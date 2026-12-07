@@ -31,6 +31,9 @@ const requireFromKokoro = NodeModule.createRequire(require.resolve("kokoro-js"))
 const kokoroRuntimeDirectory = NodePath.dirname(
   requireFromKokoro.resolve("@huggingface/transformers"),
 );
+// ONNX Runtime Web for the Supertonic and Chatterbox workers. Transformers.js 4 runs its WebGPU
+// build, which loads the asyncify runtime; serving it locally keeps those voices working offline.
+const onnxRuntimeDirectory = NodePath.dirname(require.resolve("onnxruntime-web"));
 Object.assign(process.env, repoEnv);
 
 // Signal single-origin dev explicitly; loadRepoEnv can restore deleted URL keys from .env.
@@ -446,6 +449,19 @@ export default defineConfig(({ command, mode }) => {
       bundledDev ? bundledDevStableNamesPlugin() : undefined,
     ],
     optimizeDeps: {
+      // The Kokoro worker imports these as `?url` assets. Pre-bundling an .mjs
+      // alias drops the `?url` transform, so the worker gets the ORT module
+      // itself instead of its URL and fails to fetch its wasm backend.
+      exclude: [
+        "kokoro-ort-module",
+        "kokoro-ort-wasm",
+        "kokoro-ort-module?url",
+        "kokoro-ort-wasm?url",
+        "ort-asyncify-module",
+        "ort-asyncify-wasm",
+        "ort-asyncify-module?url",
+        "ort-asyncify-wasm?url",
+      ],
       include: [
         "@clerk/clerk-js",
         "@clerk/react/internal",
@@ -491,6 +507,14 @@ export default defineConfig(({ command, mode }) => {
         {
           find: /^kokoro-ort-wasm(?=\?|$)/,
           replacement: NodePath.join(kokoroRuntimeDirectory, "ort-wasm-simd-threaded.jsep.wasm"),
+        },
+        {
+          find: /^ort-asyncify-module(?=\?|$)/,
+          replacement: NodePath.join(onnxRuntimeDirectory, "ort-wasm-simd-threaded.asyncify.mjs"),
+        },
+        {
+          find: /^ort-asyncify-wasm(?=\?|$)/,
+          replacement: NodePath.join(onnxRuntimeDirectory, "ort-wasm-simd-threaded.asyncify.wasm"),
         },
       ],
       tsconfigPaths: true,
@@ -550,7 +574,7 @@ export default defineConfig(({ command, mode }) => {
       sourcemap: buildSourcemap,
       ...(builtDev ? { watch: { exclude: rolldownWatchExclude } } : {}),
       rolldownOptions: {
-        input: ["index.html", "epub-preview.html"],
+        input: ["index.html", "epub-preview.html", "voice-widget.html"],
         output: {
           // PDF.js resolves decoder modules and ICC data relative to wasmUrl.
           assetFileNames: (asset) =>

@@ -1131,6 +1131,14 @@ export interface DesktopBridge {
   getPathForFile: (file: File) => string;
   getClientPlatform: () => string;
   restartAudioService?: () => Promise<boolean>;
+  /** Opens, closes, resizes or moves the floating Voice Chat widget. Resolves whether it is open. */
+  voiceWidget?: (
+    request:
+      | { readonly action: "open" | "close" | "toggle" | "status" | "show-main" }
+      | { readonly action: "resize"; readonly width: number; readonly height: number }
+      | { readonly action: "drag"; readonly phase: "start" | "move" | "end" }
+      | { readonly action: "pointer"; readonly inside: boolean },
+  ) => Promise<boolean>;
   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
   onNotificationBadgeClear: (listener: () => void) => () => void;
   onTrackpadScrollBegin: (listener: () => void) => () => void;

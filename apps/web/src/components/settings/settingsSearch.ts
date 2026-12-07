@@ -684,9 +684,13 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "interactive-voice-output",
-    title: msg("Voice output"),
+    title: msg("Speak replies with"),
     to: "/settings/voice",
-    searchTerms: [msg("voice chat text to speech tts model system kokoro narration")],
+    searchTerms: [
+      msg(
+        "voice chat text to speech tts model system kokoro supertonic chatterbox server narration",
+      ),
+    ],
   },
   {
     id: "interactive-voice-delay",
@@ -696,9 +700,85 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "interactive-voice-acceleration",
-    title: msg("Kokoro acceleration"),
+    title: msg("Voice Chat hardware"),
     to: "/settings/voice",
-    searchTerms: [msg("voice chat kokoro cpu gpu webgpu")],
+    searchTerms: [msg("voice chat kokoro supertonic chatterbox cpu gpu webgpu")],
+  },
+  {
+    id: "interactive-voice-models",
+    title: msg("Voice Chat models"),
+    to: "/settings/voice",
+    searchTerms: [
+      msg("voice chat kokoro supertonic chatterbox model int8 fp32 quantized download size"),
+    ],
+  },
+  {
+    id: "interactive-voice-floating",
+    title: msg("Floating window"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice chat floating window pill overlay always on top pop out widget")],
+  },
+  {
+    id: "interactive-voice-verbosity",
+    title: msg("Read replies"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice chat verbose summary summarize short spoken reply")],
+  },
+  {
+    id: "interactive-voice-barge-in",
+    title: msg("Interrupt when I speak"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice chat barge in interrupt stop speaking talk over")],
+  },
+  {
+    id: "interactive-voice-kokoro-voice",
+    title: msg("Kokoro voice"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice chat kokoro voice accent american british male female")],
+  },
+  {
+    id: "interactive-voice-supertonic-voice",
+    title: msg("Supertonic voice"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice chat supertonic voice male female")],
+  },
+  {
+    id: "interactive-voice-supertonic-language",
+    title: msg("Supertonic language"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice chat supertonic language multilingual spoken reply")],
+  },
+  {
+    id: "interactive-voice-chatterbox-voice",
+    title: msg("Chatterbox voice"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice chat chatterbox voice clone cloning recording my own voice")],
+  },
+  {
+    id: "interactive-voice-server",
+    title: msg("Speech server"),
+    to: "/settings/voice",
+    searchTerms: [
+      msg("voice chat speech server openai compatible tts endpoint url api key self hosted local"),
+    ],
+  },
+  {
+    id: "interactive-voice-speed",
+    title: msg("Speaking speed"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice chat speed rate faster slower playback kokoro")],
+  },
+  {
+    id: "interactive-voice-acknowledge",
+    title: msg("Acknowledge messages"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice chat acknowledgement confirm got it on it spoken cue")],
+  },
+  {
+    id: "interactive-voice-test",
+    title: msg("Test voice"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice chat text to speech tts preview sample play kokoro system model")],
   },
   {
     id: "speech-language",
