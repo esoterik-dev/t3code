@@ -339,6 +339,23 @@ export const postProcessEnvironmentTranscript = (
       client.postProcess({ headers, payload: { transcript, draft, options } }),
   });
 
+/** Condenses a finished Voice Chat reply into speech with the cleanup model on `prepared`. */
+export const summarizeEnvironmentVoiceReply = (
+  prepared: PreparedConnection,
+  requestText: string,
+  reply: string,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.summarizeReply(),
+    canSend: () => true,
+    timeoutMs: INFERENCE_OR_DOWNLOAD_TIMEOUT_MS,
+    run: ({ client, headers }) =>
+      client.summarizeReply({ headers, payload: { request: requestText, reply } }),
+  });
+
 export const updateEnvironmentSpeechAcceleration = (
   prepared: PreparedConnection,
   acceleration: SpeechAcceleration,

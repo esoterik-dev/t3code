@@ -52,6 +52,8 @@ import * as MacPermissions from "../../permissions/MacPermissions.ts";
 import { safariPermissionCheck } from "../../preview/BrowserImport/SafariPermission.ts";
 import { m } from "../../i18n/messages.ts";
 import * as IpcChannels from "../channels.ts";
+import * as VoiceWidgetWindow from "../../window/VoiceWidgetWindow.ts";
+import { getDesktopUrl } from "../../electron/ElectronProtocol.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import {
   extractDistroFromUncPath,
@@ -642,6 +644,72 @@ export const checkSystemPermission = DesktopIpc.makeIpcMethod({
     if (environment.platform !== "darwin") return false;
     const check = yield* safariPermissionCheck;
     return yield* Effect.promise(check);
+  }),
+});
+
+const VoiceWidgetRequestSchema = Schema.Union([
+  Schema.Struct({ action: Schema.Literals(["open", "close", "toggle", "status", "show-main"]) }),
+  Schema.Struct({
+    action: Schema.Literal("resize"),
+    width: Schema.Number,
+    height: Schema.Number,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("drag"),
+    phase: Schema.Literals(["start", "move", "end"]),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("pointer"),
+    inside: Schema.Boolean,
+  }),
+]);
+
+/** Opens, closes, resizes or moves the floating Voice Chat widget. Returns whether it is open. */
+export const voiceWidget = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.VOICE_WIDGET_CHANNEL,
+  payload: VoiceWidgetRequestSchema,
+  result: Schema.Boolean,
+  handler: Effect.fn("desktop.ipc.window.voiceWidget")(function* (request) {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const electronWindow = yield* ElectronWindow.ElectronWindow;
+    const main = Option.getOrNull(yield* electronWindow.main);
+    const open = Effect.gen(function* () {
+      if (VoiceWidgetWindow.revealVoiceWidget()) return true;
+      const window = yield* electronWindow.create(
+        VoiceWidgetWindow.voiceWidgetWindowOptions({ platform: environment.platform, main }),
+        { auxiliary: true },
+      );
+      return VoiceWidgetWindow.attachVoiceWidget(window, {
+        url: `${getDesktopUrl(environment.isDevelopment)}voice-widget.html`,
+        platform: environment.platform,
+        main,
+      });
+    });
+    switch (request.action) {
+      case "open":
+        return yield* open;
+      case "close":
+        return VoiceWidgetWindow.closeVoiceWidget();
+      case "toggle":
+        return VoiceWidgetWindow.isVoiceWidgetOpen()
+          ? VoiceWidgetWindow.closeVoiceWidget()
+          : yield* open;
+      case "resize":
+        return VoiceWidgetWindow.resizeVoiceWidget(request.width, request.height);
+      case "drag":
+        return VoiceWidgetWindow.dragVoiceWidget(request.phase);
+      case "pointer":
+        return VoiceWidgetWindow.setVoiceWidgetPointerInside(request.inside);
+      case "show-main":
+        if (main && !main.isDestroyed()) {
+          if (main.isMinimized()) main.restore();
+          main.show();
+          main.focus();
+        }
+        return VoiceWidgetWindow.isVoiceWidgetOpen();
+      case "status":
+        return VoiceWidgetWindow.isVoiceWidgetOpen();
+    }
   }),
 });
 

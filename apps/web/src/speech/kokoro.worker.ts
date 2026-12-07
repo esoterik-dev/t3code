@@ -5,8 +5,10 @@ import type { InteractiveVoiceAcceleration, InteractiveVoiceOutput } from "@t3to
 
 export interface KokoroRequest {
   text: string;
-  output: Exclude<InteractiveVoiceOutput, "system">;
+  output: Extract<InteractiveVoiceOutput, "kokoro" | "kokoro-fp32">;
   acceleration: InteractiveVoiceAcceleration;
+  speed: number;
+  voice: string;
 }
 export type KokoroResult = { audio: Blob } | { error: string };
 
@@ -19,11 +21,20 @@ let model: KokoroTTS | undefined;
 let useCpu = false;
 
 async function generate(request: KokoroRequest) {
+  const device = !useCpu && request.acceleration === "gpu" ? "webgpu" : "wasm";
   model ??= await KokoroTTS.from_pretrained("onnx-community/Kokoro-82M-v1.0-ONNX", {
-    device: !useCpu && request.acceleration === "gpu" ? "webgpu" : "wasm",
-    dtype: request.output === "kokoro" ? "q8" : "fp32",
+    device,
+    // Kokoro's quantized weights produce garbled speech on WebGPU, so GPU always loads FP32.
+    dtype: device === "wasm" && request.output === "kokoro" ? "q8" : "fp32",
   });
-  return (await model.generate(request.text)).toBlob();
+  return (
+    await model.generate(request.text, {
+      speed: request.speed,
+      voice: request.voice as NonNullable<
+        NonNullable<Parameters<KokoroTTS["generate"]>[1]>["voice"]
+      >,
+    })
+  ).toBlob();
 }
 
 self.onmessage = async ({ data }: MessageEvent<KokoroRequest>) => {

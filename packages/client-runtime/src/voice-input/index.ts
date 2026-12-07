@@ -29,6 +29,7 @@ export {
   installEnvironmentSpeechModel,
   linkEnvironmentSpeechModels,
   postProcessEnvironmentTranscript,
+  summarizeEnvironmentVoiceReply,
   removeEnvironmentSpeechModel,
   selectEnvironmentSpeechModel,
   unloadEnvironmentSpeechModel,

@@ -28,6 +28,8 @@ import {
   type SpeechAcceleration,
   SPEECH_AUTO_SEND_SILENCE_SECONDS,
   type SpeechAutoSendSilenceSeconds,
+  INTERACTIVE_VOICE_SPEEDS,
+  type InteractiveVoiceSpeed,
   type SpeechBenchmarkTier,
   type SpeechCustomWords,
   type SpeechModelUnloadTimeout,
@@ -42,23 +44,30 @@ import {
   type SpeechRecommendationRole,
 } from "@t3tools/shared/speech";
 import {
+  AudioWaveformIcon,
   AudioLinesIcon,
   CheckIcon,
   DownloadIcon,
   LanguagesIcon,
   KeyRoundIcon,
   LaptopIcon,
+  ListFilterIcon,
   MonitorIcon,
   MicOffIcon,
   MicIcon,
   PlusIcon,
   RefreshCwIcon,
+  ServerIcon,
+  SpeakerIcon,
+  SquareIcon,
   StarIcon,
   Trash2Icon,
   UnplugIcon,
+  Volume2Icon,
   XIcon,
+  ZapIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { msg, T, useGT, useLocale, useMessages, Var, plural, part, type Msg } from "gt-react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -81,7 +90,37 @@ import {
   useCleanupGrant,
 } from "../../speech/voiceConsent";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import {
+  createVoicePlayer,
+  voiceOutputSettings,
+  type VoicePlayer,
+} from "../../speech/interactiveVoicePlayback";
+import {
+  BROWSER_VOICE_MODEL_INFO,
+  BROWSER_VOICE_MODELS,
+  type BrowserVoiceModel,
+  deleteBrowserVoiceModel,
+  downloadBrowserVoiceModel,
+  isBrowserVoiceModel,
+  listBrowserVoiceDownloads,
+} from "../../speech/browserVoiceModels";
+import {
+  type ChatterboxCustomVoice,
+  deleteChatterboxVoice,
+  readChatterboxVoice,
+  saveChatterboxVoice,
+} from "../../speech/chatterboxVoice";
+import { speechServerEndpoint } from "../../speech/speechServer";
+import {
+  SUPERTONIC_LANGUAGES,
+  SUPERTONIC_VOICES,
+  supertonicLanguage,
+  supertonicVoice,
+} from "../../speech/supertonic";
+import { readVoiceWidgetOpen, toggleVoiceWidget } from "../../voiceWidget/host";
+import { KOKORO_VOICES, kokoroVoice } from "../../speech/kokoroModels";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
+import { consumeVoiceText } from "../../speech/voiceReplyText";
 import {
   getTextGenerationModelOptionsByInstance,
   resolveAppModelSelectionState,
@@ -103,7 +142,9 @@ import { VoiceInputSetup } from "../chat/VoiceInputSetup";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
+import { Spinner } from "../ui/spinner";
 import { Input } from "../ui/input";
+import { Menu, MenuCheckboxItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import {
   Select,
   SelectGroup,
@@ -1257,17 +1298,1104 @@ function TranscriptionTest(props: {
   );
 }
 
-const kokoroModelLabels = {
-  kokoro: "Kokoro 82M (INT8)",
-  "kokoro-fp32": "Kokoro 82M (FP32)",
-} as const;
+const voiceChatTestSample =
+  "Hi! This is how I’ll read replies in Voice Chat. **Formatting** and tables stay silent, and I’ll keep listening when I’m done.";
 
-export function VoiceSettingsPanel() {
+/** Downloaded voice models plus download, cancel, and delete, mirroring the transcription models. */
+function useBrowserVoiceModels(refreshKey: number) {
+  const gt = useGT();
+  const voice = useClientSettings().interactiveVoiceKokoroVoice;
+  const [downloaded, setDownloaded] = useState<ReadonlySet<BrowserVoiceModel>>(() => new Set());
+  const [downloading, setDownloading] = useState<{
+    output: BrowserVoiceModel;
+    percent: number;
+  } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+  const download = useRef<AbortController | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the browser's model cache, an external store
+  useEffect(() => {
+    let cancelled = false;
+    listBrowserVoiceDownloads()
+      .then((found) => {
+        if (!cancelled) setDownloaded(found);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A refresh from the panel or a finished download or delete rereads the cache.
+    refreshKey,
+    revision,
+  ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- abandons an in-flight download when leaving the panel
+  useEffect(() => () => download.current?.abort(), []);
+
+  const start = useStableCallback((output: BrowserVoiceModel) => {
+    if (download.current) return;
+    const controller = new AbortController();
+    download.current = controller;
+    setError(null);
+    setDownloading({ output, percent: 0 });
+    void downloadBrowserVoiceModel(
+      output,
+      (percent) => {
+        if (!controller.signal.aborted) setDownloading({ output, percent });
+      },
+      controller.signal,
+      { kokoroVoice: voice },
+    )
+      .catch((caught: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(thrownErrorMessage(caught, m) ?? gt`Could not download the model`);
+        }
+      })
+      .finally(() => {
+        if (download.current === controller) download.current = null;
+        setDownloading(null);
+        setRevision((count) => count + 1);
+      });
+  });
+
+  const remove = useStableCallback((output: BrowserVoiceModel) => {
+    setError(null);
+    void deleteBrowserVoiceModel(output)
+      .catch((caught: unknown) => {
+        setError(thrownErrorMessage(caught, m) ?? gt`Could not delete the model`);
+      })
+      .finally(() => setRevision((count) => count + 1));
+  });
+
+  return {
+    downloaded,
+    downloading,
+    error,
+    dismissError: () => setError(null),
+    download: start,
+    cancel: () => download.current?.abort(),
+    remove,
+  };
+}
+
+/** The user's own recording for Chatterbox to speak in, kept in the browser's cache. */
+function useChatterboxVoice() {
+  const gt = useGT();
+  const [voice, setVoice] = useState<ChatterboxCustomVoice | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the stored recording from the browser's cache, an external store
+  useEffect(() => {
+    let cancelled = false;
+    readChatterboxVoice()
+      .then((found) => {
+        if (!cancelled) setVoice(found);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const save = useStableCallback((file: File) => {
+    setSaving(true);
+    setError(null);
+    void saveChatterboxVoice(file)
+      .then((saved) => {
+        setVoice(saved);
+        void updateClientSettings({ interactiveVoiceChatterboxVoice: "custom" });
+      })
+      .catch((caught: unknown) => {
+        setError(thrownErrorMessage(caught, m) ?? gt`Could not use that recording`);
+      })
+      .finally(() => setSaving(false));
+  });
+
+  const remove = useStableCallback(() => {
+    setError(null);
+    void deleteChatterboxVoice()
+      .then(() => {
+        setVoice(null);
+        void updateClientSettings({ interactiveVoiceChatterboxVoice: "default" });
+      })
+      .catch((caught: unknown) => {
+        setError(thrownErrorMessage(caught, m) ?? gt`Could not delete the recording`);
+      });
+  });
+
+  return { voice, saving, error, save, remove, dismissError: () => setError(null) };
+}
+
+/** A text field that saves when it loses focus or on Enter, not on every keystroke. */
+function CommitOnBlurInput(
+  props: Omit<ComponentProps<typeof Input>, "value" | "onValueChange"> & {
+    readonly value: string;
+    readonly onCommit: (value: string) => void;
+  },
+) {
+  const { value, onCommit, ...inputProps } = props;
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft !== null && draft !== value) onCommit(draft.trim());
+    setDraft(null);
+  };
+  return (
+    <Input
+      {...inputProps}
+      size="sm"
+      value={draft ?? value}
+      onValueChange={(next) => setDraft(String(next))}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") event.currentTarget.blur();
+      }}
+    />
+  );
+}
+
+/** Speaks a canned reply through the same extraction and playback Voice Chat uses. */
+function useVoiceSample() {
+  const gt = useGT();
+  const settings = useClientSettings();
+  const [playing, setPlaying] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [finished, setFinished] = useState(0);
+  const player = useRef<VoicePlayer | null>(null);
+  const playback = useRef<AbortController | null>(null);
+
+  const stop = useStableCallback(() => {
+    playback.current?.abort();
+    playback.current = null;
+    player.current?.close();
+    player.current = null;
+    setPlaying(false);
+  });
+
+  const toggle = useStableCallback(() => {
+    if (playing) {
+      stop();
+      return;
+    }
+    setError(null);
+    let nextPlayer: VoicePlayer;
+    try {
+      nextPlayer = createVoicePlayer();
+    } catch (caught) {
+      setError(thrownErrorMessage(caught, m) ?? gt`Could not play the voice sample.`);
+      return;
+    }
+    const controller = new AbortController();
+    player.current = nextPlayer;
+    playback.current = controller;
+    setPlaying(true);
+    const sentences: string[] = [];
+    consumeVoiceText(voiceChatTestSample, 0, false, (sentence) => sentences.push(sentence));
+    void (async () => {
+      try {
+        for (const sentence of sentences)
+          await nextPlayer.play(sentence, controller.signal, voiceOutputSettings(settings));
+      } catch (caught) {
+        if (!controller.signal.aborted) {
+          setError(thrownErrorMessage(caught, m) ?? gt`Could not play the voice sample.`);
+        }
+      } finally {
+        setFinished((count) => count + 1);
+        if (playback.current === controller) {
+          playback.current = null;
+          player.current = null;
+          nextPlayer.close();
+          setPlaying(false);
+        }
+      }
+    })();
+  });
+
+  // A sample belongs to the voice, engine and hardware that made it.
+  const sampleSource = [
+    settings.interactiveVoiceOutput,
+    settings.interactiveVoiceAcceleration,
+    settings.interactiveVoiceKokoroVoice,
+    settings.interactiveVoiceSupertonicVoice,
+    settings.interactiveVoiceSupertonicLanguage,
+    settings.interactiveVoiceChatterboxVoice,
+    settings.interactiveVoiceServerUrl,
+  ].join("|");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stops audio playback, outside React
+  useEffect(
+    () => stop,
+    [
+      // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Switching to another voice, engine or hardware stops the sample in the old one.
+      sampleSource,
+      stop,
+    ],
+  );
+
+  return { playing, error, finished, toggle, dismiss: () => setError(null) };
+}
+
+type VoiceSample = ReturnType<typeof useVoiceSample>;
+
+function VoiceSampleButton({ sample }: { sample: VoiceSample }) {
+  return (
+    <Button size="sm" variant="outline" onClick={() => sample.toggle()}>
+      {sample.playing ? <SquareIcon /> : <Volume2Icon />}
+      {sample.playing ? <T>Stop</T> : <T>Test voice</T>}
+    </Button>
+  );
+}
+
+function VoiceSampleStatus({ sample, downloading }: { sample: VoiceSample; downloading: boolean }) {
+  const gt = useGT();
+  if (!sample.playing && !sample.error) return null;
+  return (
+    <div className="mt-3 flex items-start gap-3 rounded-lg border border-border/60 bg-muted/30 py-1 ps-3 pe-1">
+      <div className="flex min-w-0 flex-1 items-start gap-2 py-1.5">
+        {sample.playing ? <Spinner size="sm" tone="muted" className="mt-0.5 shrink-0" /> : null}
+        <p
+          role={sample.error ? "alert" : "status"}
+          className="min-w-0 text-xs leading-relaxed text-muted-foreground"
+        >
+          {sample.error ??
+            (downloading
+              ? gt`Downloading the model, then playing a sample reply…`
+              : gt`Playing a sample reply. Formatting is skipped, as in Voice Chat.`)}
+        </p>
+      </div>
+      {sample.error ? (
+        <Button
+          size="icon-sm"
+          variant="ghost-muted"
+          aria-label={gt`Dismiss voice test error`}
+          onClick={sample.dismiss}
+        >
+          <XIcon />
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function VoiceModelCard(props: {
+  readonly output: BrowserVoiceModel;
+  readonly active: boolean;
+  readonly downloaded: boolean;
+  /** Download progress from 0 to 100 while this model downloads. */
+  readonly downloadPercent: number | null;
+  /** Another model is downloading, so this one waits. */
+  readonly busy: boolean;
+  readonly gpu: boolean;
+  readonly onSelect: () => void;
+  readonly onDownload: () => void;
+  readonly onCancel: () => void;
+  readonly onDelete: () => void;
+  readonly testControls?: ReactNode;
+  readonly children?: ReactNode;
+}) {
+  const gt = useGT();
+  const model = BROWSER_VOICE_MODEL_INFO[props.output];
+  const badge =
+    props.output === "supertonic" ? (
+      <ModelBadge
+        icon={<StarIcon className="mr-1 size-3" />}
+        label={gt`Recommended`}
+        tooltip={gt`Natural speech in 31 languages, generated faster than it is read on most computers.`}
+      />
+    ) : props.output === "kokoro-fp32" ? (
+      <ModelBadge
+        icon={<ZapIcon className="mr-1 size-3" />}
+        label={gt`GPU`}
+        tooltip={gt`The only Kokoro model that speaks correctly on WebGPU.`}
+      />
+    ) : props.output === "chatterbox" ? (
+      <ModelBadge
+        icon={<MicIcon className="mr-1 size-3" />}
+        label={gt`Your voice`}
+        tooltip={gt`Speaks in the voice of a short recording you add.`}
+      />
+    ) : null;
+  const description =
+    props.output === "supertonic"
+      ? gt`Ten voices in 31 languages. Fast on the CPU, and faster still on the GPU.`
+      : props.output === "kokoro"
+        ? props.gpu
+          ? gt`Smaller and lighter on memory. With GPU hardware, Voice Chat loads FP32 instead.`
+          : gt`Smaller and lighter on memory, for speech on the CPU.`
+        : props.output === "kokoro-fp32"
+          ? gt`Full precision. Kokoro uses it whenever the hardware is set to GPU.`
+          : gt`Expressive speech in a default voice or one you record. Slow on the CPU, so set the hardware to GPU.`;
+  return (
+    <div className="@container/model px-3 py-3">
+      <div className="flex flex-col gap-2.5 @min-[28rem]/model:flex-row @min-[28rem]/model:items-start @min-[28rem]/model:gap-4">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-sm font-medium leading-5">{model.name}</span>
+            {badge}
+          </div>
+          <p className="mt-0.5 text-xs leading-normal text-muted-foreground">{description}</p>
+          <p className="mt-1 text-2xs text-muted-foreground">
+            {[model.languages, formatSize(model.size)].join(" · ")}
+          </p>
+          {props.downloadPercent !== null ? (
+            <div className="mt-2">
+              <div
+                role="progressbar"
+                aria-label={gt`${{ name: model.name }} download progress`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={props.downloadPercent}
+                className="h-1 overflow-hidden rounded-full bg-muted"
+              >
+                <div
+                  className="h-full bg-primary transition-[width] duration-200"
+                  style={{ width: `${props.downloadPercent}%` }}
+                />
+              </div>
+              <p className="mt-1 text-2xs text-muted-foreground">
+                {gt`${{ percent: props.downloadPercent }}% downloaded`}
+              </p>
+            </div>
+          ) : null}
+        </div>
+        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
+          {props.testControls}
+          {props.downloadPercent !== null ? (
+            <Button
+              size="icon-sm"
+              variant="outline"
+              aria-label={gt`Cancel ${{ name: model.name }} download`}
+              onClick={props.onCancel}
+            >
+              <XIcon className="size-3.5" />
+            </Button>
+          ) : !props.downloaded ? (
+            <Button size="sm" variant="outline" disabled={props.busy} onClick={props.onDownload}>
+              <DownloadIcon />
+              <T>Download</T>
+            </Button>
+          ) : props.active ? (
+            <Button size="sm" variant="secondary" disabled>
+              <CheckIcon />
+              <T>Selected</T>
+            </Button>
+          ) : (
+            <Button size="sm" variant="outline" onClick={props.onSelect}>
+              <T>Use model</T>
+            </Button>
+          )}
+          {props.downloaded && props.downloadPercent === null ? (
+            <Button
+              size="icon-sm"
+              variant="outline"
+              aria-label={gt`Delete ${{ name: model.name }}`}
+              onClick={props.onDelete}
+            >
+              <Trash2Icon />
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      {props.children}
+    </div>
+  );
+}
+
+function FloatingVoiceWindowRow() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const [open, setOpen] = useState(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads whether the desktop widget window is open
+  useEffect(() => {
+    let cancelled = false;
+    const read = () =>
+      void readVoiceWidgetOpen().then((value) => {
+        if (!cancelled) setOpen(value);
+      });
+    read();
+    window.addEventListener("focus", read);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", read);
+    };
+  }, []);
+  if (!window.desktopBridge?.voiceWidget) return null;
+  return (
+    <SettingsRow
+      {...setting("interactive-voice-floating")}
+      title={gt`Floating window`}
+      description={gt`A small always-on-top pill to start, mute, and end Voice Chat, or start a new chat, while you work in other apps.`}
+      control={
+        <Switch
+          aria-label={gt`Floating window`}
+          checked={open}
+          onCheckedChange={(checked) => void toggleVoiceWidget(checked).then(setOpen)}
+        />
+      }
+    />
+  );
+}
+
+function VoiceChatSettings() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useClientSettings();
   const secondsFormat = new Intl.NumberFormat(useLocale(), {
     style: "unit",
     unit: "second",
     unitDisplay: "long",
   });
+  const sample = useVoiceSample();
+  const models = useBrowserVoiceModels(sample.finished);
+  const chatterboxVoice = useChatterboxVoice();
+  const voiceFileInput = useRef<HTMLInputElement>(null);
+  const downloads = models.downloaded;
+  const [downloadedOnly, setDownloadedOnly] = useState(false);
+  const output = settings.interactiveVoiceOutput;
+  const mode = output === "system" ? "system" : output === "server" ? "server" : "model";
+  const browserModel = isBrowserVoiceModel(output) ? output : null;
+  const gpu = settings.interactiveVoiceAcceleration === "gpu";
+  // Kokoro always loads FP32 on the GPU, so that is the model a sample would download.
+  const loadingModel: BrowserVoiceModel | null =
+    browserModel === "kokoro" && gpu ? "kokoro-fp32" : browserModel;
+  const downloadedBytes = BROWSER_VOICE_MODELS.filter((option) => downloads.has(option)).reduce(
+    (total, option) => total + BROWSER_VOICE_MODEL_INFO[option].size,
+    0,
+  );
+  // Like the transcription models, the selected model stays visible under any filter.
+  const visibleModels = BROWSER_VOICE_MODELS.filter(
+    (option) => !downloadedOnly || downloads.has(option) || option === output,
+  );
+  // Switching to a voice model picks one already downloaded, else the recommended one.
+  const preferredModel =
+    BROWSER_VOICE_MODELS.find((option) => downloads.has(option)) ?? "supertonic";
+  let serverEndpoint: string | null = null;
+  try {
+    serverEndpoint = speechServerEndpoint(settings.interactiveVoiceServerUrl);
+  } catch {
+    serverEndpoint = null;
+  }
+  const modeIcon = (value: typeof mode, className: string) =>
+    value === "system" ? (
+      <SpeakerIcon aria-hidden className={className} />
+    ) : value === "server" ? (
+      <ServerIcon aria-hidden className={className} />
+    ) : (
+      <AudioWaveformIcon aria-hidden className={className} />
+    );
+  const modeLabel = (value: typeof mode) =>
+    value === "system"
+      ? gt`System voice`
+      : value === "server"
+        ? gt`Speech server`
+        : gt`Voice model`;
+
+  return (
+    <>
+      <SettingsRow
+        {...setting("interactive-voice-delay")}
+        title={gt`Silence before sending`}
+        description={gt`How long to wait after you stop speaking before sending your message.`}
+        control={
+          <Select
+            value={String(settings.speechAutoSendSilenceSeconds)}
+            onValueChange={(value) => {
+              if (value)
+                void updateClientSettings({
+                  speechAutoSendSilenceSeconds: Number(value) as SpeechAutoSendSilenceSeconds,
+                });
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`Silence before sending`}>
+              <SelectValue>
+                {secondsFormat.format(settings.speechAutoSendSilenceSeconds)}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {SPEECH_AUTO_SEND_SILENCE_SECONDS.map((seconds) => (
+                <SelectItem key={seconds} value={String(seconds)}>
+                  {secondsFormat.format(seconds)}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <FloatingVoiceWindowRow />
+      <SettingsRow
+        {...setting("interactive-voice-verbosity")}
+        title={gt`Read replies`}
+        description={
+          settings.interactiveVoiceVerbosity === "summary"
+            ? gt`After each turn, the transcript cleanup model writes a short spoken reply. The chat still shows the full reply.`
+            : gt`Reads the agent’s whole reply aloud as it is written.`
+        }
+        control={
+          <Select
+            value={settings.interactiveVoiceVerbosity}
+            onValueChange={(value) => {
+              if (value === "verbose" || value === "summary")
+                void updateClientSettings({ interactiveVoiceVerbosity: value });
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`Read replies`}>
+              <SelectValue>
+                {settings.interactiveVoiceVerbosity === "summary" ? gt`Summary` : gt`Verbose`}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem value="verbose">
+                <span className="flex flex-col">
+                  <T>Verbose</T>
+                  <span className="text-xs text-muted-foreground">
+                    <T>Everything the agent writes</T>
+                  </span>
+                </span>
+              </SelectItem>
+              <SelectItem value="summary">
+                <span className="flex flex-col">
+                  <T>Summary</T>
+                  <span className="text-xs text-muted-foreground">
+                    <T>A short spoken reply after each turn</T>
+                  </span>
+                </span>
+              </SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      />
+      <SettingsRow
+        {...setting("interactive-voice-barge-in")}
+        title={gt`Interrupt when I speak`}
+        description={gt`Talking over a reply stops it and starts listening. Use headphones with the system voice, which the microphone can pick up.`}
+        control={
+          <Switch
+            aria-label={gt`Interrupt when I speak`}
+            checked={settings.interactiveVoiceBargeIn}
+            onCheckedChange={(checked) =>
+              void updateClientSettings({ interactiveVoiceBargeIn: checked })
+            }
+          />
+        }
+      />
+      <SettingsRow
+        {...setting("interactive-voice-acknowledge")}
+        title={gt`Acknowledge messages`}
+        description={gt`Says a short phrase such as “On it” when your spoken message is sent.`}
+        control={
+          <Switch
+            aria-label={gt`Acknowledge messages`}
+            checked={settings.interactiveVoiceAcknowledge}
+            onCheckedChange={(checked) =>
+              void updateClientSettings({ interactiveVoiceAcknowledge: checked })
+            }
+          />
+        }
+      />
+      <SettingsRow
+        {...setting("interactive-voice-output")}
+        title={gt`Speak replies with`}
+        description={
+          mode === "model"
+            ? gt`A neural voice model generates speech in this app. Nothing you hear leaves your device.`
+            : mode === "server"
+              ? gt`A text-to-speech server you run reads replies aloud, through the OpenAI speech API.`
+              : gt`A voice installed on this device reads replies aloud.`
+        }
+        control={
+          <Select
+            value={mode}
+            onValueChange={(value) => {
+              if (value === "system" || value === "server")
+                void updateClientSettings({ interactiveVoiceOutput: value });
+              else if (value === "model" && mode !== "model")
+                void updateClientSettings({ interactiveVoiceOutput: preferredModel });
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`Speak replies with`}>
+              <SelectValue>
+                <span className="flex min-w-0 items-center gap-2">
+                  {modeIcon(mode, "size-4")}
+                  <span className="truncate">{modeLabel(mode)}</span>
+                </span>
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem value="system">
+                <span className="flex items-start gap-2">
+                  {modeIcon("system", "mt-0.5 size-4")}
+                  <span className="flex flex-col">
+                    <T>System voice</T>
+                    <span className="text-xs text-muted-foreground">
+                      <T>Installed with your operating system</T>
+                    </span>
+                  </span>
+                </span>
+              </SelectItem>
+              <SelectItem value="model">
+                <span className="flex items-start gap-2">
+                  {modeIcon("model", "mt-0.5 size-4")}
+                  <span className="flex flex-col">
+                    <T>Voice model</T>
+                    <span className="text-xs text-muted-foreground">
+                      <T>Supertonic, Kokoro or Chatterbox, on this device</T>
+                    </span>
+                  </span>
+                </span>
+              </SelectItem>
+              <SelectItem value="server">
+                <span className="flex items-start gap-2">
+                  {modeIcon("server", "mt-0.5 size-4")}
+                  <span className="flex flex-col">
+                    <T>Speech server</T>
+                    <span className="text-xs text-muted-foreground">
+                      <T>Any OpenAI-compatible text-to-speech server</T>
+                    </span>
+                  </span>
+                </span>
+              </SelectItem>
+            </SelectPopup>
+          </Select>
+        }
+      />
+      {output === "kokoro" || output === "kokoro-fp32" ? (
+        <SettingsRow
+          {...setting("interactive-voice-kokoro-voice")}
+          title={gt`Voice`}
+          description={gt`Kokoro speaks English with an American or British accent. Each voice downloads the first time it speaks.`}
+          control={
+            <Select
+              value={kokoroVoice(settings.interactiveVoiceKokoroVoice).id}
+              onValueChange={(value) => {
+                if (value) void updateClientSettings({ interactiveVoiceKokoroVoice: value });
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt`Kokoro voice`}>
+                <SelectValue>
+                  {(() => {
+                    const voice = kokoroVoice(settings.interactiveVoiceKokoroVoice);
+                    return `${voice.name} · ${voice.accent}`;
+                  })()}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {KOKORO_VOICES.map((voice) => (
+                  <SelectItem key={voice.id} value={voice.id}>
+                    <span className="flex flex-col">
+                      <span>
+                        {voice.name}
+                        {voice.id === "af_heart" ? " ★" : ""}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {voice.accent === "American" ? gt`American English` : gt`British English`}
+                        {" · "}
+                        {voice.gender === "Female" ? gt`Female` : gt`Male`}
+                        {" · "}
+                        {gt`Grade ${{ grade: voice.grade }}`}
+                      </span>
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
+      ) : null}
+      {output === "supertonic" ? (
+        <>
+          <SettingsRow
+            {...setting("interactive-voice-supertonic-voice")}
+            title={gt`Voice`}
+            description={gt`Supertonic’s ten voices each speak every language it knows.`}
+            control={
+              <Select
+                value={supertonicVoice(settings.interactiveVoiceSupertonicVoice).id}
+                onValueChange={(value) => {
+                  if (value) void updateClientSettings({ interactiveVoiceSupertonicVoice: value });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Supertonic voice`}>
+                  <SelectValue>
+                    {supertonicVoice(settings.interactiveVoiceSupertonicVoice).name}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {SUPERTONIC_VOICES.map((voice) => (
+                    <SelectItem key={voice.id} value={voice.id}>
+                      {voice.name}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
+          <SettingsRow
+            {...setting("interactive-voice-supertonic-language")}
+            title={gt`Language`}
+            description={gt`The language replies are read in. Supertonic reads every reply in this one language.`}
+            control={
+              <Select
+                value={supertonicLanguage(settings.interactiveVoiceSupertonicLanguage).id}
+                onValueChange={(value) => {
+                  if (value)
+                    void updateClientSettings({ interactiveVoiceSupertonicLanguage: value });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Supertonic language`}>
+                  <SelectValue>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <LanguagesIcon aria-hidden className="size-4" />
+                      <span className="truncate">
+                        {supertonicLanguage(settings.interactiveVoiceSupertonicLanguage).name}
+                      </span>
+                    </span>
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {SUPERTONIC_LANGUAGES.map((language) => (
+                    <SelectItem key={language.id} value={language.id}>
+                      {language.name}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
+        </>
+      ) : null}
+      {output === "chatterbox" ? (
+        <SettingsRow
+          {...setting("interactive-voice-chatterbox-voice")}
+          title={gt`Voice`}
+          description={gt`Chatterbox copies the voice in a recording. Add 5 to 20 seconds of one person speaking clearly, with no music or background noise.`}
+          control={
+            <Select
+              value={
+                settings.interactiveVoiceChatterboxVoice === "custom" && chatterboxVoice.voice
+                  ? "custom"
+                  : "default"
+              }
+              onValueChange={(value) => {
+                if (value === "default" || value === "custom")
+                  void updateClientSettings({ interactiveVoiceChatterboxVoice: value });
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt`Chatterbox voice`}>
+                <SelectValue>
+                  {settings.interactiveVoiceChatterboxVoice === "custom" && chatterboxVoice.voice
+                    ? gt`My recording`
+                    : gt`Default voice`}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                <SelectItem value="default">
+                  <T>Default voice</T>
+                </SelectItem>
+                <SelectItem value="custom" disabled={!chatterboxVoice.voice}>
+                  <span className="flex flex-col">
+                    <T>My recording</T>
+                    <span className="text-xs text-muted-foreground">
+                      {chatterboxVoice.voice
+                        ? chatterboxVoice.voice.name
+                        : gt`Add a recording first`}
+                    </span>
+                  </span>
+                </SelectItem>
+              </SelectPopup>
+            </Select>
+          }
+        >
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-border/60 py-2 ps-3 pe-2">
+            <MicIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+              {chatterboxVoice.voice
+                ? gt`${{ name: chatterboxVoice.voice.name }} · ${{ seconds: chatterboxVoice.voice.seconds }} s`
+                : gt`No recording yet. MP3, WAV, M4A and other audio files work.`}
+            </p>
+            <input
+              ref={voiceFileInput}
+              type="file"
+              accept="audio/*"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) chatterboxVoice.save(file);
+              }}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={chatterboxVoice.saving}
+              onClick={() => voiceFileInput.current?.click()}
+            >
+              {chatterboxVoice.saving ? <Spinner size="sm" /> : <PlusIcon />}
+              {chatterboxVoice.voice ? <T>Replace recording</T> : <T>Add recording</T>}
+            </Button>
+            {chatterboxVoice.voice ? (
+              <Button
+                size="icon-sm"
+                variant="outline"
+                aria-label={gt`Delete my recording`}
+                onClick={chatterboxVoice.remove}
+              >
+                <Trash2Icon />
+              </Button>
+            ) : null}
+          </div>
+          {chatterboxVoice.error ? (
+            <div className="mt-2 flex items-start gap-3 rounded-lg border border-border/60 bg-muted/30 py-1 ps-3 pe-1">
+              <p role="alert" className="min-w-0 flex-1 py-1.5 text-xs text-muted-foreground">
+                {chatterboxVoice.error}
+              </p>
+              <Button
+                size="icon-sm"
+                variant="ghost-muted"
+                aria-label={gt`Dismiss recording error`}
+                onClick={chatterboxVoice.dismissError}
+              >
+                <XIcon />
+              </Button>
+            </div>
+          ) : null}
+        </SettingsRow>
+      ) : null}
+      <SettingsRow
+        {...setting("interactive-voice-speed")}
+        title={gt`Speaking speed`}
+        description={
+          mode === "server"
+            ? gt`Sent to the speech server with each sentence. Some servers ignore it.`
+            : gt`How fast Voice Chat and Test voice read replies.`
+        }
+        control={
+          <Select
+            value={String(settings.interactiveVoiceSpeed)}
+            onValueChange={(value) => {
+              if (value)
+                void updateClientSettings({
+                  interactiveVoiceSpeed: Number(value) as InteractiveVoiceSpeed,
+                });
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`Speaking speed`}>
+              <SelectValue>{`${settings.interactiveVoiceSpeed}×`}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {INTERACTIVE_VOICE_SPEEDS.map((speed) => (
+                <SelectItem key={speed} value={String(speed)}>
+                  {speed === 1 ? gt`1× (normal)` : `${speed}×`}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        }
+      />
+      {mode === "model" ? (
+        <SettingsRow
+          {...setting("interactive-voice-models")}
+          title={gt`Models`}
+          description={
+            downloads.size > 0
+              ? gt`${{ size: formatSize(downloadedBytes) }} downloaded on this device. Delete a model to free the space.`
+              : gt`Download a model from Hugging Face, or it downloads the first time it speaks.`
+          }
+          control={
+            <Menu>
+              <MenuTrigger
+                render={<Button size="sm" variant="outline" />}
+                aria-label={
+                  downloadedOnly
+                    ? gt`Filter models: downloaded only`
+                    : gt`Filter models: all models`
+                }
+              >
+                <ListFilterIcon />
+                {downloadedOnly ? <T>Downloaded</T> : <T>All models</T>}
+              </MenuTrigger>
+              <MenuPopup align="end">
+                <MenuCheckboxItem checked={downloadedOnly} onCheckedChange={setDownloadedOnly}>
+                  <T>Downloaded only</T>
+                </MenuCheckboxItem>
+              </MenuPopup>
+            </Menu>
+          }
+        >
+          <div
+            className="mt-3 mb-2 divide-y divide-border/60 overflow-hidden rounded-lg border border-border/60"
+            role="region"
+            aria-label={gt`Voice Chat models`}
+          >
+            {visibleModels.map((option) => {
+              const active = option === output;
+              const downloaded = downloads.has(option);
+              const card = {
+                output: option,
+                active,
+                downloaded,
+                downloadPercent:
+                  models.downloading?.output === option ? models.downloading.percent : null,
+                busy: models.downloading !== null,
+                gpu,
+                onSelect: () => void updateClientSettings({ interactiveVoiceOutput: option }),
+                onDownload: () => models.download(option),
+                onCancel: models.cancel,
+                onDelete: () => models.remove(option),
+              };
+              return active ? (
+                <SettingsSearchTarget key={option} {...setting("interactive-voice-test")}>
+                  <VoiceModelCard
+                    {...card}
+                    testControls={
+                      downloaded && card.downloadPercent === null ? (
+                        <VoiceSampleButton sample={sample} />
+                      ) : null
+                    }
+                  >
+                    <VoiceSampleStatus
+                      sample={sample}
+                      downloading={loadingModel !== null && !downloads.has(loadingModel)}
+                    />
+                  </VoiceModelCard>
+                </SettingsSearchTarget>
+              ) : (
+                <VoiceModelCard key={option} {...card} />
+              );
+            })}
+          </div>
+          {models.error ? (
+            <div className="mb-2 flex items-start gap-3 rounded-lg border border-border/60 bg-muted/30 py-1 ps-3 pe-1">
+              <p role="alert" className="min-w-0 flex-1 py-1.5 text-xs text-muted-foreground">
+                {models.error}
+              </p>
+              <Button
+                size="icon-sm"
+                variant="ghost-muted"
+                aria-label={gt`Dismiss model error`}
+                onClick={models.dismissError}
+              >
+                <XIcon />
+              </Button>
+            </div>
+          ) : null}
+        </SettingsRow>
+      ) : mode === "server" ? (
+        <SettingsRow
+          {...setting("interactive-voice-server")}
+          title={gt`Speech server`}
+          description={
+            serverEndpoint
+              ? gt`Each sentence is sent to ${{ endpoint: serverEndpoint }}. The server must allow requests from this app (CORS) and return WAV audio.`
+              : gt`Enter the address of a server that offers the OpenAI speech API, such as http://localhost:8000/v1.`
+          }
+          control={<VoiceSampleButton sample={sample} />}
+        >
+          <SettingsSearchTarget {...setting("interactive-voice-test")}>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <label className="flex flex-col gap-1.5 sm:col-span-2">
+                <span className="text-xs font-medium">
+                  <T>Address</T>
+                </span>
+                <CommitOnBlurInput
+                  type="url"
+                  placeholder="http://localhost:8000/v1"
+                  value={settings.interactiveVoiceServerUrl}
+                  onCommit={(value) =>
+                    void updateClientSettings({ interactiveVoiceServerUrl: value })
+                  }
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium">
+                  <T>Model</T>
+                </span>
+                <CommitOnBlurInput
+                  placeholder={gt`Server default`}
+                  value={settings.interactiveVoiceServerModel}
+                  onCommit={(value) =>
+                    void updateClientSettings({ interactiveVoiceServerModel: value })
+                  }
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium">
+                  <T>Voice</T>
+                </span>
+                <CommitOnBlurInput
+                  placeholder={gt`Server default`}
+                  value={settings.interactiveVoiceServerVoice}
+                  onCommit={(value) =>
+                    void updateClientSettings({ interactiveVoiceServerVoice: value })
+                  }
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 sm:col-span-2">
+                <span className="text-xs font-medium">
+                  <T>API key</T>
+                </span>
+                <CommitOnBlurInput
+                  type="password"
+                  autoComplete="off"
+                  placeholder={gt`Optional; sent as a Bearer token`}
+                  value={settings.interactiveVoiceServerApiKey}
+                  onCommit={(value) =>
+                    void updateClientSettings({ interactiveVoiceServerApiKey: value })
+                  }
+                />
+                <span className="text-2xs text-muted-foreground">
+                  <T>Saved in this app’s settings on this device, not in a keychain.</T>
+                </span>
+              </label>
+            </div>
+            <VoiceSampleStatus sample={sample} downloading={false} />
+          </SettingsSearchTarget>
+        </SettingsRow>
+      ) : (
+        <SettingsRow
+          {...setting("interactive-voice-test")}
+          title={gt`Test voice`}
+          description={gt`Plays a sample reply exactly as Voice Chat reads it.`}
+          control={<VoiceSampleButton sample={sample} />}
+        >
+          <VoiceSampleStatus sample={sample} downloading={false} />
+        </SettingsRow>
+      )}
+      {mode === "model" ? (
+        <AdvancedSettings targetIds={[setting("interactive-voice-acceleration").id]}>
+          <SettingsRow
+            {...setting("interactive-voice-acceleration")}
+            title={gt`Hardware`}
+            description={gt`GPU runs the voice model with WebGPU, and falls back to the CPU when WebGPU isn’t available. Kokoro loads its FP32 model on the GPU.`}
+            control={
+              <Select
+                value={settings.interactiveVoiceAcceleration}
+                onValueChange={(value) => {
+                  if (value === "cpu" || value === "gpu")
+                    void updateClientSettings({ interactiveVoiceAcceleration: value });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Voice Chat hardware`}>
+                  <SelectValue>{gpu ? gt`GPU` : gt`CPU`}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem value="cpu">
+                    <T>CPU</T>
+                  </SelectItem>
+                  <SelectItem value="gpu">
+                    <T>GPU</T>
+                  </SelectItem>
+                </SelectPopup>
+              </Select>
+            }
+          />
+        </AdvancedSettings>
+      ) : null}
+    </>
+  );
+}
+
+export function VoiceSettingsPanel() {
   const messages = useMessages();
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -1384,8 +2512,25 @@ export function VoiceSettingsPanel() {
         "speech-post-processing-model":
           cleanupEnabled && settingsScope ? undefined : "speech-post-processing",
         "speech-correction-word": cleanupEnabled ? undefined : "speech-post-processing",
-        "interactive-voice-acceleration":
-          settings.interactiveVoiceOutput !== "system" ? undefined : "interactive-voice-output",
+        "interactive-voice-acceleration": isBrowserVoiceModel(settings.interactiveVoiceOutput)
+          ? undefined
+          : "interactive-voice-output",
+        "interactive-voice-models": isBrowserVoiceModel(settings.interactiveVoiceOutput)
+          ? undefined
+          : "interactive-voice-output",
+        "interactive-voice-kokoro-voice":
+          settings.interactiveVoiceOutput === "kokoro" ||
+          settings.interactiveVoiceOutput === "kokoro-fp32"
+            ? undefined
+            : "interactive-voice-output",
+        "interactive-voice-supertonic-voice":
+          settings.interactiveVoiceOutput === "supertonic" ? undefined : "interactive-voice-output",
+        "interactive-voice-supertonic-language":
+          settings.interactiveVoiceOutput === "supertonic" ? undefined : "interactive-voice-output",
+        "interactive-voice-chatterbox-voice":
+          settings.interactiveVoiceOutput === "chatterbox" ? undefined : "interactive-voice-output",
+        "interactive-voice-server":
+          settings.interactiveVoiceOutput === "server" ? undefined : "interactive-voice-output",
       }}
     >
       <SettingsSection id="voice-input" title={gt`Input`}>
@@ -1458,86 +2603,7 @@ export function VoiceSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="interactive-voice" title={gt`Voice Chat`}>
-        <SettingsRow
-          {...setting("interactive-voice-delay")}
-          title={gt`Silence before sending`}
-          description={gt`How long to wait after you stop speaking before sending your message.`}
-          control={
-            <Select
-              value={String(settings.speechAutoSendSilenceSeconds)}
-              onValueChange={(value) => {
-                if (value)
-                  void updateClientSettings({
-                    speechAutoSendSilenceSeconds: Number(value) as SpeechAutoSendSilenceSeconds,
-                  });
-              }}
-            >
-              <SelectTrigger size="sm" aria-label={gt`Silence before sending`}>
-                <SelectValue>
-                  {secondsFormat.format(settings.speechAutoSendSilenceSeconds)}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                {SPEECH_AUTO_SEND_SILENCE_SECONDS.map((seconds) => (
-                  <SelectItem key={seconds} value={String(seconds)}>
-                    {secondsFormat.format(seconds)}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          }
-        />
-        <SettingsRow
-          {...setting("interactive-voice-output")}
-          title={gt`Voice output`}
-          description={gt`Choose an installed system voice or a Kokoro model for local English speech.`}
-          control={
-            <Select
-              value={settings.interactiveVoiceOutput}
-              onValueChange={(value) => {
-                if (value === "system" || value === "kokoro" || value === "kokoro-fp32")
-                  void updateClientSettings({ interactiveVoiceOutput: value });
-              }}
-            >
-              <SelectTrigger size="sm" aria-label={gt`Voice output`}>
-                <SelectValue>
-                  {settings.interactiveVoiceOutput === "system"
-                    ? gt`System voice`
-                    : kokoroModelLabels[settings.interactiveVoiceOutput]}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                <SelectItem value="system">{gt`System voice`}</SelectItem>
-                <SelectItem value="kokoro">{kokoroModelLabels.kokoro}</SelectItem>
-                <SelectItem value="kokoro-fp32">{kokoroModelLabels["kokoro-fp32"]}</SelectItem>
-              </SelectPopup>
-            </Select>
-          }
-        />
-        {settings.interactiveVoiceOutput !== "system" ? (
-          <SettingsRow
-            {...setting("interactive-voice-acceleration")}
-            title={gt`Kokoro acceleration`}
-            description={gt`GPU requires WebGPU support. Kokoro downloads its model on first use.`}
-            control={
-              <Select
-                value={settings.interactiveVoiceAcceleration}
-                onValueChange={(value) => {
-                  if (value === "cpu" || value === "gpu")
-                    void updateClientSettings({ interactiveVoiceAcceleration: value });
-                }}
-              >
-                <SelectTrigger size="sm" aria-label={gt`Kokoro acceleration`}>
-                  <SelectValue>{settings.interactiveVoiceAcceleration.toUpperCase()}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="cpu">CPU</SelectItem>
-                  <SelectItem value="gpu">GPU</SelectItem>
-                </SelectPopup>
-              </Select>
-            }
-          />
-        ) : null}
+        <VoiceChatSettings />
       </SettingsSection>
 
       <SettingsSection id="voice-transcription" title={gt`Transcription`}>

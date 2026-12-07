@@ -409,10 +409,29 @@ export const SPEECH_AUTO_SEND_SILENCE_SECONDS = [1, 2, 3, 5, 10, 15, 20, 30] as 
 export const SpeechAutoSendSilenceSeconds = Schema.Literals(SPEECH_AUTO_SEND_SILENCE_SECONDS);
 export type SpeechAutoSendSilenceSeconds = typeof SpeechAutoSendSilenceSeconds.Type;
 const DEFAULT_SPEECH_AUTO_SEND_SILENCE_SECONDS: SpeechAutoSendSilenceSeconds = 3;
-export const InteractiveVoiceOutput = Schema.Literals(["system", "kokoro", "kokoro-fp32"]);
+/**
+ * How Voice Chat speaks: the system voice, a model that runs in the browser (Kokoro, Supertonic,
+ * Chatterbox), or a custom speech server with an OpenAI-style `/v1/audio/speech` endpoint.
+ */
+export const InteractiveVoiceOutput = Schema.Literals([
+  "system",
+  "kokoro",
+  "kokoro-fp32",
+  "supertonic",
+  "chatterbox",
+  "server",
+]);
 export type InteractiveVoiceOutput = typeof InteractiveVoiceOutput.Type;
+/** Chatterbox clones the voice of a reference recording: its own sample or one the user adds. */
+export const InteractiveVoiceChatterboxVoice = Schema.Literals(["default", "custom"]);
+export type InteractiveVoiceChatterboxVoice = typeof InteractiveVoiceChatterboxVoice.Type;
 export const InteractiveVoiceAcceleration = Schema.Literals(["cpu", "gpu"]);
 export type InteractiveVoiceAcceleration = typeof InteractiveVoiceAcceleration.Type;
+export const InteractiveVoiceVerbosity = Schema.Literals(["verbose", "summary"]);
+export type InteractiveVoiceVerbosity = typeof InteractiveVoiceVerbosity.Type;
+export const INTERACTIVE_VOICE_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+export const InteractiveVoiceSpeed = Schema.Literals(INTERACTIVE_VOICE_SPEEDS);
+export type InteractiveVoiceSpeed = typeof InteractiveVoiceSpeed.Type;
 
 export const VoiceMicrophoneEntry = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("default") }),
@@ -646,6 +665,36 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   interactiveVoiceAcceleration: InteractiveVoiceAcceleration.pipe(
     Schema.withDecodingDefault(Effect.succeed("cpu")),
+  ),
+  interactiveVoiceVerbosity: InteractiveVoiceVerbosity.pipe(
+    Schema.withDecodingDefault(Effect.succeed("verbose")),
+  ),
+  interactiveVoiceBargeIn: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  interactiveVoiceSpeed: InteractiveVoiceSpeed.pipe(Schema.withDecodingDefault(Effect.succeed(1))),
+  // A kokoro-js voice id. Open string so a newer voice list needs no migration.
+  interactiveVoiceKokoroVoice: Schema.String.pipe(
+    Schema.withDecodingDefault(Effect.succeed("af_heart")),
+  ),
+  // A Supertonic voice style (F1–F5, M1–M5) and language code. Open strings, like the Kokoro voice.
+  interactiveVoiceSupertonicVoice: Schema.String.pipe(
+    Schema.withDecodingDefault(Effect.succeed("F1")),
+  ),
+  interactiveVoiceSupertonicLanguage: Schema.String.pipe(
+    Schema.withDecodingDefault(Effect.succeed("en")),
+  ),
+  interactiveVoiceChatterboxVoice: InteractiveVoiceChatterboxVoice.pipe(
+    Schema.withDecodingDefault(Effect.succeed("default")),
+  ),
+  // A custom speech server. The URL may be the server root, its `/v1` base or the full
+  // `/v1/audio/speech` endpoint; model, voice and key are passed through as given.
+  interactiveVoiceServerUrl: Schema.String.pipe(
+    Schema.withDecodingDefault(Effect.succeed("http://localhost:8000/v1")),
+  ),
+  interactiveVoiceServerModel: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  interactiveVoiceServerVoice: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  interactiveVoiceServerApiKey: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  interactiveVoiceAcknowledge: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(true)),
   ),
   // A locale code or "system". Open string so new locales and downgrades need no migration.
   language: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("en"))),
@@ -2539,6 +2588,18 @@ export const ClientSettingsPatch = Schema.Struct({
   speechAutoSendSilenceSeconds: Schema.optionalKey(SpeechAutoSendSilenceSeconds),
   interactiveVoiceOutput: Schema.optionalKey(InteractiveVoiceOutput),
   interactiveVoiceAcceleration: Schema.optionalKey(InteractiveVoiceAcceleration),
+  interactiveVoiceVerbosity: Schema.optionalKey(InteractiveVoiceVerbosity),
+  interactiveVoiceBargeIn: Schema.optionalKey(Schema.Boolean),
+  interactiveVoiceSpeed: Schema.optionalKey(InteractiveVoiceSpeed),
+  interactiveVoiceKokoroVoice: Schema.optionalKey(Schema.String),
+  interactiveVoiceSupertonicVoice: Schema.optionalKey(Schema.String),
+  interactiveVoiceSupertonicLanguage: Schema.optionalKey(Schema.String),
+  interactiveVoiceChatterboxVoice: Schema.optionalKey(InteractiveVoiceChatterboxVoice),
+  interactiveVoiceServerUrl: Schema.optionalKey(Schema.String),
+  interactiveVoiceServerModel: Schema.optionalKey(Schema.String),
+  interactiveVoiceServerVoice: Schema.optionalKey(Schema.String),
+  interactiveVoiceServerApiKey: Schema.optionalKey(Schema.String),
+  interactiveVoiceAcknowledge: Schema.optionalKey(Schema.Boolean),
   language: Schema.optionalKey(Schema.String),
   snapShotEnabled: Schema.optionalKey(Schema.Boolean),
   snapShotIncludeAccessibility: Schema.optionalKey(Schema.Boolean),

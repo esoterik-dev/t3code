@@ -166,8 +166,15 @@ import {
 } from "../../lib/attachmentUploadQueue";
 import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
 import { useDictationAutoSend } from "../../speech/useDictationAutoSend";
+import { useMutedVoiceAutoSend } from "../../speech/useMutedVoiceAutoSend";
 import { VoiceChatReplies } from "../../speech/VoiceChatReplies";
 import { useInteractiveVoice } from "../../speech/useInteractiveVoice";
+import { voiceOutputSettings } from "../../speech/interactiveVoicePlayback";
+import { VoiceOrb } from "../../speech/VoiceOrb";
+import { useVoiceWidgetController } from "../../voiceWidget/useVoiceWidgetController";
+import { toggleVoiceWidget } from "../../voiceWidget/host";
+import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
+import { summarizeEnvironmentVoiceReply } from "@t3tools/client-runtime/voice-input";
 import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
@@ -281,6 +288,7 @@ import {
   MicOffIcon,
   PlayIcon,
   ReplyIcon,
+  PictureInPicture2Icon,
   Volume2Icon,
   VolumeXIcon,
   XIcon,
@@ -289,6 +297,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
 import { assistantCitationNavigation } from "../../lib/assistantCitationNavigation";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { closeOpenPopups } from "../ui/open-popups";
 import { Spinner } from "../ui/spinner";
 import { useManagedPolicy } from "../../state/managedPolicy";
@@ -1239,6 +1248,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [interactiveVoiceOwner, setInteractiveVoiceOwner] = useState<string | null>(null);
   const [voiceChatMicrophoneMuted, setVoiceChatMicrophoneMuted] = useState(false);
   const [voiceChatSpeakerMuted, setVoiceChatSpeakerMuted] = useState(false);
+  // Muting the microphone keeps what was said in the composer. Voice Chat otherwise waits
+  // while the composer has text, so this lets unmuting listen again and add to it.
+  const [voiceChatKeepsDraft, setVoiceChatKeepsDraft] = useState(false);
+  const [voiceChatSummaryPending, setVoiceChatSummaryPending] = useState(false);
+  const [voiceChatInterruptions, setVoiceChatInterruptions] = useState(0);
+  const acknowledgeVoiceRef = useRef<() => void>(() => undefined);
   const interactiveVoiceThreadKey = scopedThreadKey(routeThreadRef);
   const interactiveVoiceEnabled =
     !hiddenThread && interactiveVoiceOwner === interactiveVoiceThreadKey;
@@ -2301,6 +2316,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         return;
       }
+      if (item.command === "voice") {
+        const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
+          expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+        });
+        if (applied) {
+          setComposerHighlightedItemId(null);
+          void toggleVoiceWidget();
+        }
+        return;
+      }
       if (item.command === "side" || item.command === "btw") {
         if (props.sideChatDisabledReason) return;
         const applied = applyPromptReplacement(
@@ -2660,6 +2685,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
     setComposerSubmissionError(submission.validationMessage);
     if (!submission.didDispatch) return false;
+    setVoiceChatKeepsDraft(false);
+    if (options?.interactiveVoice && options.afterDictation && settings.interactiveVoiceAcknowledge)
+      acknowledgeVoiceRef.current();
     onTypingGuardSend();
     if (shouldBlurMobileComposerOnSubmit()) {
       blurMobileComposerAfterSend();
@@ -2711,7 +2739,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     phase: speechInput.state.phase,
     startedAt: speechInput.recordingStartedAt,
     level: speechInput.level,
-    recognizedSpeech: recognizedVoiceSpeech,
+    // Words kept from before a mute count as speech, so unmuting and staying quiet still sends them.
+    recognizedSpeech: recognizedVoiceSpeech || voiceChatKeepsDraft,
     onSilence: () => {
       if (
         interactiveVoiceEnabled &&
@@ -2723,36 +2752,75 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
     },
   });
+  const voiceChatRecorderBusy =
+    speechInput.state.phase === "preparing" ||
+    speechInput.state.phase === "recording" ||
+    speechInput.state.phase === "transcribing" ||
+    speechInput.state.phase === "post-processing";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a mute whose recording held no words has no voice draft to keep, so later typing is never auto-sent
+  useEffect(() => {
+    if (voiceChatKeepsDraft && !voiceChatHasDraft && !voiceChatRecorderBusy) {
+      setVoiceChatKeepsDraft(false);
+    }
+  }, [voiceChatKeepsDraft, voiceChatHasDraft, voiceChatRecorderBusy]);
+  const mutedAutoSendInSeconds = useMutedVoiceAutoSend({
+    enabled:
+      interactiveVoiceEnabled &&
+      voiceChatMicrophoneMuted &&
+      voiceChatKeepsDraft &&
+      voiceChatHasDraft &&
+      speechInput.state.phase === "idle" &&
+      !dictationDisabled &&
+      !submissionBlocked &&
+      !isSendBusy,
+    silenceSeconds: settings.speechAutoSendSilenceSeconds,
+    draft: activePendingProgress ? activePendingProgress.customAnswer : prompt,
+    onDue: () => {
+      submitComposerStable(undefined, undefined, undefined, { interactiveVoice: true });
+    },
+    onEdited: () => setVoiceChatKeepsDraft(false),
+  });
+  const voiceChatCanListenWhileRunning =
+    speechInput.available &&
+    !speechInput.setup.open &&
+    !dictationDisabled &&
+    !submissionBlocked &&
+    !isSendBusy &&
+    (!voiceChatHasDraft || voiceChatKeepsDraft) &&
+    !isEditingQueuedMessage;
   const interactiveVoice = useInteractiveVoice({
     enabled: interactiveVoiceEnabled,
     microphoneMuted: voiceChatMicrophoneMuted,
     speakerMuted: voiceChatSpeakerMuted,
     canListen:
-      speechInput.available &&
-      !speechInput.setup.open &&
-      !dictationDisabled &&
-      !submissionBlocked &&
-      !isSendBusy &&
-      !voiceChatHasDraft &&
-      ((phase !== "running" && phase !== "connecting") || activePendingProgress !== null) &&
-      !isEditingQueuedMessage,
+      voiceChatCanListenWhileRunning &&
+      ((phase !== "running" && phase !== "connecting") || activePendingProgress !== null),
+    canListenWhileRunning: voiceChatCanListenWhileRunning,
+    replyPending: voiceChatSummaryPending,
+    userSpeaking:
+      speechInput.state.phase === "recording" &&
+      (recognizedVoiceSpeech || autoSendInSeconds !== null),
+    onInterrupt: () => setVoiceChatInterruptions((count) => count + 1),
+    bargeIn: settings.interactiveVoiceBargeIn,
     phase: speechInput.state.phase,
     secondsRemaining: autoSendInSeconds,
-    output: settings.interactiveVoiceOutput,
-    acceleration: settings.interactiveVoiceAcceleration,
+    voiceSettings: voiceOutputSettings(settings),
     start: speechInput.start,
     cancel: speechInput.cancel,
-    onPlaybackError: () => {
+    onPlaybackError: (error) => {
       setVoiceChatSpeakerMuted(true);
       toastManager.add({
         type: "error",
         title: gt`Voice Chat could not play audio. Check the voice output settings.`,
+        ...(error instanceof Error && error.message ? { description: error.message } : {}),
       });
     },
   });
+  acknowledgeVoiceRef.current = interactiveVoice.acknowledge;
   const endInteractiveVoice = () => {
     speechInput.cancel();
     interactiveVoice.stopPlayback();
+    setVoiceChatKeepsDraft(false);
     setInteractiveVoiceOwner(null);
   };
   const voiceChatMicrophoneLabel = voiceChatMicrophoneMuted
@@ -2763,24 +2831,110 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const voiceChatError = speechInput.state.phase === "error" ? speechInput.state.error : null;
   const voiceChatActivity = interactiveVoice.speaking
     ? "speaking"
-    : voiceChatMicrophoneMuted
-      ? "muted"
-      : autoSendInSeconds !== null || speechInput.state.phase === "transcribing"
-        ? "sending"
-        : speechInput.state.phase === "recording"
-          ? "listening"
-          : "ready";
+    : voiceChatSummaryPending
+      ? "sending"
+      : voiceChatMicrophoneMuted
+        ? "muted"
+        : autoSendInSeconds !== null || speechInput.state.phase === "transcribing"
+          ? "sending"
+          : speechInput.state.phase === "recording"
+            ? "listening"
+            : phase === "running" || phase === "connecting"
+              ? "thinking"
+              : "ready";
+  // The orb reads levels on animation frames, so they are kept in refs rather than rendered.
+  const voiceChatMicrophoneLevel = useRef(0);
+  voiceChatMicrophoneLevel.current = speechInput.level;
+  const readVoiceChatLevel = useStableCallback(() =>
+    voiceChatActivity === "speaking"
+      ? interactiveVoice.readOutputLevel()
+      : voiceChatActivity === "listening"
+        ? voiceChatMicrophoneLevel.current
+        : 0,
+  );
   const voiceChatStatus =
     voiceChatError ??
     (voiceChatActivity === "speaking"
       ? gt`Speaking`
-      : voiceChatActivity === "muted"
-        ? gt`Microphone muted`
-        : autoSendInSeconds !== null
-          ? gt`Sending in ${{ seconds: autoSendInSeconds }}s`
-          : voiceChatActivity === "listening"
-            ? gt`Listening`
-            : gt`Voice Chat is active`);
+      : voiceChatSummaryPending
+        ? gt`Preparing reply`
+        : voiceChatActivity === "muted"
+          ? mutedAutoSendInSeconds !== null
+            ? gt`Sending in ${{ seconds: mutedAutoSendInSeconds }}s`
+            : gt`Microphone muted`
+          : autoSendInSeconds !== null
+            ? gt`Sending in ${{ seconds: autoSendInSeconds }}s`
+            : voiceChatActivity === "listening"
+              ? gt`Listening`
+              : voiceChatActivity === "thinking"
+                ? gt`Working`
+                : gt`Voice Chat is active`);
+  const startInteractiveVoice = () => {
+    interactiveVoice.begin();
+    setVoiceChatMicrophoneMuted(false);
+    setVoiceChatSpeakerMuted(false);
+    setVoiceChatKeepsDraft(false);
+    setInteractiveVoiceOwner(interactiveVoiceThreadKey);
+  };
+  // Mute only closes the microphone: words already said go into the composer instead of
+  // being discarded, then send after the usual pause unless the draft is edited. The speaker
+  // is left as it is.
+  const toggleVoiceChatMicrophone = () => {
+    if (!voiceChatMicrophoneMuted) {
+      if (speechInput.state.phase === "recording") {
+        // The live preview can lag behind a quick mute, so keep whatever the recording
+        // transcribes to. A transcript with no words leaves no draft and is dropped below.
+        setVoiceChatKeepsDraft(true);
+        void speechInput.stop();
+      } else if (speechInput.state.phase === "preparing") {
+        speechInput.cancel();
+      }
+    }
+    setVoiceChatMicrophoneMuted(!voiceChatMicrophoneMuted);
+  };
+  const toggleVoiceChatSpeaker = () => {
+    if (!voiceChatSpeakerMuted) interactiveVoice.stopPlayback();
+    setVoiceChatSpeakerMuted(!voiceChatSpeakerMuted);
+  };
+  const canStartInteractiveVoice =
+    speechInput.available &&
+    !hiddenThread &&
+    !dictationDisabled &&
+    !voiceInputActive &&
+    !isEditingQueuedMessage &&
+    !voiceChatHasDraft;
+  useVoiceWidgetController({
+    // Only the thread view's own composer, which hosts the orb, answers the widget.
+    enabled: props.voiceChatOrbHost !== undefined,
+    threadKey: interactiveVoiceThreadKey,
+    state: {
+      available: interactiveVoiceEnabled || canStartInteractiveVoice,
+      active: interactiveVoiceEnabled,
+      activity: voiceChatActivity,
+      microphoneMuted: voiceChatMicrophoneMuted,
+      speakerMuted: voiceChatSpeakerMuted,
+      status: voiceChatStatus,
+    },
+    start: () => {
+      if (!interactiveVoiceEnabled && canStartInteractiveVoice) startInteractiveVoice();
+    },
+    end: () => {
+      if (interactiveVoiceEnabled) endInteractiveVoice();
+    },
+    toggleMicrophone: () => {
+      if (interactiveVoiceEnabled) toggleVoiceChatMicrophone();
+    },
+    toggleSpeaker: () => {
+      if (interactiveVoiceEnabled) toggleVoiceChatSpeaker();
+    },
+    sendText: (text) => {
+      promptRef.current = text;
+      setComposerDraftPrompt(composerDraftTarget, text);
+      // Submit once the draft store has rendered the new prompt.
+      window.setTimeout(() => submitComposerStable(), 30);
+    },
+    readLevel: readVoiceChatLevel,
+  });
   const handleSubmitMessage = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
     const running = phase === "running" || phase === "connecting";
@@ -3574,6 +3728,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // A synchronous IPC read on desktop; the setting only changes with a restart, so read it once.
   const [localEnvironmentDisabledAtMount] = useState(isLocalEnvironmentDisabled);
   const preparedConnection = usePreparedConnection(environmentId);
+  const voiceSummaryConnection = Option.getOrNull(preparedConnection);
+  const summarizeVoiceReply = voiceSummaryConnection
+    ? (request: string, reply: string) =>
+        runEnvironmentSpeech(
+          summarizeEnvironmentVoiceReply(voiceSummaryConnection, request, reply),
+        ).then((result) => result.text)
+    : null;
   const pickFolder = window.desktopBridge?.pickFolder;
   // The picker returns a path on this computer, so it is offered under the same rule as dropped
   // folders. It refuses to open while the local environment is off, even for a loopback server.
@@ -4294,6 +4455,49 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onRemoveFile={removeComposerFileFromDraft}
       />
     ) : null;
+  // While the composer is empty, Start voice chat takes the send button's place.
+  const startVoiceChatButton = speechInput.available ? (
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          variant="default"
+          size="icon-sm-pill"
+          // Matches the send button it replaces: 36px, or 32px from the sm breakpoint.
+          className="size-9 sm:size-8"
+          aria-label={gt`Start voice chat`}
+          disabled={
+            dictationDisabled || voiceInputActive || isEditingQueuedMessage || voiceChatHasDraft
+          }
+          onClick={() => {
+            startInteractiveVoice();
+            scheduleComposerFocus();
+          }}
+        />
+      }
+      label={gt`Start voice chat`}
+    >
+      <AudioLinesIcon />
+    </SharedTooltipTrigger>
+  ) : null;
+  // Shows and hides the floating Voice Chat pill. It works with or without Voice Chat running,
+  // so both footers carry it.
+  const voiceWidgetToggleButton = window.desktopBridge?.voiceWidget ? (
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label={gt`Toggle floating window`}
+          onClick={() => void toggleVoiceWidget()}
+        />
+      }
+      label={gt`Toggle floating window`}
+    >
+      <PictureInPicture2Icon />
+    </SharedTooltipTrigger>
+  ) : null;
   const composerAttachButton = showComposerAttachAction ? (
     <ComposerAttachButton
       onOpenPicker={() => composerAttachInputRef.current?.click()}
@@ -4423,18 +4627,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       {interactiveVoiceEnabled && props.voiceChatOrbHost
         ? createPortal(
             <div className="pointer-events-none flex flex-col items-center gap-2 pb-5">
-              <VoiceChatReplies threadRef={routeThreadRef} enqueue={interactiveVoice.enqueue} />
+              <VoiceChatReplies
+                threadRef={routeThreadRef}
+                enqueue={interactiveVoice.enqueue}
+                verbosity={settings.interactiveVoiceVerbosity}
+                running={phase === "running" || phase === "connecting"}
+                summarize={summarizeVoiceReply}
+                onSummaryPendingChange={setVoiceChatSummaryPending}
+                interruption={voiceChatInterruptions}
+              />
               <div
                 aria-hidden="true"
                 data-testid="voice-chat-orb"
                 data-voice-chat-orb={voiceChatActivity}
-                className={cn(
-                  "size-16 rounded-full bg-voice-orb shadow-lg ring-1 ring-inset ring-white/10 motion-safe:transition-[scale,filter,opacity] motion-safe:duration-200 sm:size-22",
-                  voiceChatActivity === "speaking" && "scale-110 brightness-125",
-                  voiceChatActivity === "sending" && "scale-95 brightness-110",
-                  voiceChatActivity === "muted" && "opacity-60 saturate-50",
-                )}
-              />
+                className="size-20 drop-shadow-voice-orb sm:size-26"
+              >
+                <VoiceOrb
+                  activity={voiceChatActivity}
+                  readLevel={readVoiceChatLevel}
+                  className="size-full"
+                />
+              </div>
               <div
                 role="status"
                 className={voiceChatError ? "text-xs text-destructive" : "sr-only"}
@@ -4770,47 +4983,67 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             ) : null}
 
             {interactiveVoiceEnabled ? (
+              // Voice Chat keeps the attach button and the model and mode controls, and swaps
+              // only the send actions for its own buttons.
               <div
                 data-chat-composer-footer="true"
-                className="flex items-center justify-end gap-1.5 px-2 pb-2"
+                className="flex min-w-0 flex-nowrap items-center gap-1.5 overflow-visible px-2 pb-2"
               >
-                <Button
-                  type="button"
-                  variant={voiceChatSpeakerMuted ? "secondary" : "ghost"}
-                  size="icon-sm"
-                  aria-label={voiceChatSpeakerLabel}
-                  aria-pressed={voiceChatSpeakerMuted}
-                  title={voiceChatSpeakerLabel}
-                  onClick={() => {
-                    if (!voiceChatSpeakerMuted) interactiveVoice.stopPlayback();
-                    setVoiceChatSpeakerMuted(!voiceChatSpeakerMuted);
-                  }}
+                {composerAttachButton ? (
+                  <div className="me-0.5 shrink-0">{composerAttachButton}</div>
+                ) : null}
+                <div
+                  ref={attachExpandedComposerControls}
+                  data-chat-composer-controls="footer"
+                  data-chat-composer-footer-controls="true"
+                  className="relative flex min-w-0 flex-1 items-center justify-end gap-0.5"
+                >
+                  {composerControls}
+                </div>
+                {voiceWidgetToggleButton}
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant={voiceChatSpeakerMuted ? "secondary" : "ghost"}
+                      size="icon-sm"
+                      aria-label={voiceChatSpeakerLabel}
+                      aria-pressed={voiceChatSpeakerMuted}
+                      onClick={toggleVoiceChatSpeaker}
+                    />
+                  }
+                  label={voiceChatSpeakerLabel}
                 >
                   {voiceChatSpeakerMuted ? <VolumeXIcon /> : <Volume2Icon />}
-                </Button>
-                <Button
-                  type="button"
-                  variant={voiceChatMicrophoneMuted ? "secondary" : "ghost"}
-                  size="icon-sm"
-                  aria-label={voiceChatMicrophoneLabel}
-                  aria-pressed={voiceChatMicrophoneMuted}
-                  title={voiceChatMicrophoneLabel}
-                  onClick={() => {
-                    if (!voiceChatMicrophoneMuted) speechInput.cancel();
-                    setVoiceChatMicrophoneMuted(!voiceChatMicrophoneMuted);
-                  }}
+                </SharedTooltipTrigger>
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant={voiceChatMicrophoneMuted ? "secondary" : "ghost"}
+                      size="icon-sm"
+                      aria-label={voiceChatMicrophoneLabel}
+                      aria-pressed={voiceChatMicrophoneMuted}
+                      onClick={toggleVoiceChatMicrophone}
+                    />
+                  }
+                  label={voiceChatMicrophoneLabel}
                 >
                   {voiceChatMicrophoneMuted ? <MicOffIcon /> : <MicIcon />}
-                </Button>
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  aria-label={voiceChatEndLabel}
-                  title={voiceChatEndLabel}
-                  onClick={endInteractiveVoice}
+                </SharedTooltipTrigger>
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      aria-label={voiceChatEndLabel}
+                      onClick={endInteractiveVoice}
+                    />
+                  }
+                  label={voiceChatEndLabel}
                 >
                   <XIcon />
-                </Button>
+                </SharedTooltipTrigger>
               </div>
             ) : isComposerCollapsedMobile && speechInput.state.phase === "idle" ? null : (
               <div
@@ -4875,7 +5108,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     hideCompactToggle={dictationTakesFooter}
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
+                    emptyAction={startVoiceChatButton}
                   >
+                    {voiceWidgetToggleButton}
                     {speechInput.available ? (
                       <>
                         <ComposerSpeechRecordingPill
@@ -4898,30 +5133,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           onStart={() => void speechInput.start()}
                         />
                       </>
-                    ) : null}
-                    {speechInput.available ? (
-                      <Button
-                        type="button"
-                        variant="default"
-                        size="icon-sm-pill"
-                        aria-label={gt`Start voice chat`}
-                        title={gt`Start voice chat`}
-                        disabled={
-                          dictationDisabled ||
-                          voiceInputActive ||
-                          isEditingQueuedMessage ||
-                          voiceChatHasDraft
-                        }
-                        onClick={() => {
-                          interactiveVoice.begin();
-                          setVoiceChatMicrophoneMuted(false);
-                          setVoiceChatSpeakerMuted(false);
-                          setInteractiveVoiceOwner(interactiveVoiceThreadKey);
-                          scheduleComposerFocus();
-                        }}
-                      >
-                        <AudioLinesIcon />
-                      </Button>
                     ) : null}
                   </ComposerFooterPrimaryActions>
                 </div>

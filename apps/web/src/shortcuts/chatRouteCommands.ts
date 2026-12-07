@@ -41,6 +41,13 @@ const CHAT_ROUTE_ID = "/_chat";
  * modal page (Settings, Usage) covers it. Everything is read at event time, so
  * the scope is registered once instead of re-registering on every store change.
  */
+let startNewChatFromContext: (() => Promise<boolean>) | null = null;
+
+/** Starts a new thread the way the New thread shortcut does. False when no project fits. */
+export function startNewChat(): Promise<boolean> {
+  return startNewChatFromContext?.() ?? Promise.resolve(false);
+}
+
 export function installChatRouteCommands(router: AnyRouter): () => void {
   const handleNewThread = createNewThreadHandler(router);
   const scratch = createScratchProjectActions({
@@ -112,6 +119,8 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
     event.preventDefault();
     event.stopPropagation();
   };
+
+  startNewChatFromContext = () => startNewThreadFromContext(readThreadContext());
 
   const startNewLocal: CommandHandler = (event) => {
     claim(event);

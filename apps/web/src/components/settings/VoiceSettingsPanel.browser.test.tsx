@@ -25,6 +25,13 @@ import { toastManager } from "../ui/toast";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel";
 
+/** Opens transcription's Advanced fold; Voice Chat, above it, has its own. */
+async function openSpeechAdvanced(screen: Pick<Awaited<ReturnType<typeof render>>, "getByRole">) {
+  const advanced = screen.getByRole("button", { name: "Advanced", exact: true });
+  await expect.poll(() => advanced.all().length).toBe(2);
+  await userEvent.click(advanced.last());
+}
+
 vi.mock(import("../../speech/useEnvironmentSpeechInput"), { spy: true });
 vi.mock(import("../../state/session"), { spy: true });
 
@@ -181,7 +188,7 @@ it.each([{ cpu: null, accelerated: 2.1 }])(
         );
         await using screen = await render(panel());
         await expect.element(screen.getByText(cpuBenchmark)).toBeVisible();
-        await userEvent.click(screen.getByRole("button", { name: "Advanced", exact: true }));
+        await openSpeechAdvanced(screen);
         const streaming = screen.getByRole("switch", { name: "Streaming transcription" });
         await expect.element(streaming).toBeEnabled();
         await expect.element(streaming).toBeChecked();
@@ -201,7 +208,7 @@ it.each([{ cpu: null, accelerated: 2.1 }])(
           }),
         );
         await expect.element(screen.getByText(gpuBenchmark)).toBeVisible();
-        await userEvent.click(screen.getByRole("button", { name: "Advanced", exact: true }));
+        await openSpeechAdvanced(screen);
         await expect.element(streaming).toBeDisabled();
         await expect.element(streaming).not.toBeChecked();
         await expect
@@ -210,7 +217,7 @@ it.each([{ cpu: null, accelerated: 2.1 }])(
         prepared = local;
         await screen.rerender(panel());
         await expect.element(screen.getByText(cpuBenchmark)).toBeVisible();
-        await userEvent.click(screen.getByRole("button", { name: "Advanced", exact: true }));
+        await openSpeechAdvanced(screen);
         await expect.element(screen.getByText(gpuBenchmark)).not.toBeInTheDocument();
         await expect.element(streaming).toBeEnabled();
         await expect.element(streaming).not.toBeChecked();
@@ -345,7 +352,9 @@ it("tests the selected model after download and preserves its transcript across 
             </SettingsScopeProvider>,
           );
           const testModel = screen.getByRole("button", { name: "Test model", exact: true });
-          const download = screen.getByRole("button", { name: "Download", exact: true });
+          const download = screen
+            .getByRole("region", { name: "Transcription models" })
+            .getByRole("button", { name: "Download", exact: true });
           await expect.element(download).toBeVisible();
           expect(testModel.query()).toBeNull();
           expect(screen.getByRole("button", { name: "Set up voice input" }).query()).toBeNull();

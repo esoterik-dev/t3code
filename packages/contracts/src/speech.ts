@@ -391,6 +391,13 @@ export type EnvironmentSpeechPostProcessingRequest =
   typeof EnvironmentSpeechPostProcessingRequest.Type;
 export const EnvironmentSpeechPostProcessingResult = Schema.Struct({ text: Schema.String });
 
+/** A finished Voice Chat turn, condensed by the cleanup model into what is read aloud. */
+export const EnvironmentVoiceReplySummaryRequest = Schema.Struct({
+  request: Schema.String.check(Schema.isMaxLength(100_000)),
+  reply: Schema.String.check(Schema.isMaxLength(400_000)),
+});
+export type EnvironmentVoiceReplySummaryRequest = typeof EnvironmentVoiceReplySummaryRequest.Type;
+
 export const DEFAULT_SPEECH_POST_PROCESSING_PROMPT = `Clean this speech-to-text transcript. Fix punctuation, capitalization, and obvious spelling errors. Convert spoken numbers and punctuation where appropriate. Remove hesitation sounds and filler words, except when they contribute to the speaker's meaning. For example, keep words such as "like" when they serve a purpose in the sentence, and keep repetition used for emphasis.
 
 Resolve clear spoken corrections. "Make it 42, sorry, 24" becomes "Make it 24". Keep contrasts such as "42, not 24".

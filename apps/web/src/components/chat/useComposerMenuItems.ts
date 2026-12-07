@@ -302,6 +302,17 @@ export function useComposerMenuItems({
               },
             ] as const)
           : []),
+        ...(typeof window !== "undefined" && window.desktopBridge?.voiceWidget
+          ? ([
+              {
+                id: "slash:voice",
+                type: "slash-command",
+                command: "voice",
+                label: "/voice",
+                description: gt`Show or hide the floating Voice Chat window`,
+              },
+            ] as const)
+          : []),
       ] satisfies ReadonlyArray<Extract<ComposerCommandItem, { type: "slash-command" }>>;
       const slashMenuSkills = getProviderSkillsForSlashMenu(
         selectedProviderSkills,
